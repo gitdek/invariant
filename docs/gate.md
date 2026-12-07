@@ -155,6 +155,20 @@ The integration test gives the pinned Gobra a file with that option in a comment
 go test -tags integration ./internal/verify -run '^Test974GobraOptionsWrittenInAFileAreRefused$' -count=1 -timeout 5m
 ```
 
+### Assumptions in proved cores
+
+Under [#974's ratified plan](../.invariant/plans/issue-974.json), selected Gobra source may hold no `trusted` member, `assume`, `inhale`, `exhale`, bodyless function, method or predicate, `axiom`, import (ordinary or ghost), or `decreases _`. These constructs can supply assumptions instead of proofs. Declarations are still [#994's work](https://github.com/gitdek/invariant/issues/994); none is admitted as support for a proved claim.
+
+The reader applies the pinned prover's source rewrites before recognizing syntax: it removes line and block annotation delimiters, then reads tokens. Ordinary comments, strings and longer identifiers are not constructs, but rewriting a delimiter can join tokens or expose a comment. Every occurrence gets a deterministic diagnostic such as `core.go:12: refused before Gobra runs: assume can supply an assumption, so it cannot support a proved claim`. Locations are physical lines in the original file, including with CRLF or `//line` directives, and two occurrences on one line get two diagnostics. The gate reads the same selected files as before: marked files, or all non-test Go files when none is marked. A refusal fails Code for the whole package before Docker starts and lists its functions as unverified.
+
+For Nagini, the isolated Python syntax reader inspects each whole marked file without executing it. It refuses `Assume`, `Inhale`, `Exhale`, `ContractOnly`, bare `@abstractmethod`, and `@Pure` without an unconditional termination measure, including qualified and imported alias forms. [The Python reference](python.md#what-a-python-proof-may-rest-on) describes the measure and file boundary. A refused file never reaches image acquisition or the prover; independent clean files can still be proved. Both paths retain other gate evidence, fail Code and make no proved claim from the refused source. Clean examples retain their Code results and receipt bytes.
+
+The integration regressions plant every refused kind in copies of the otherwise passing Go and Python examples. They also compare the scanner with the pinned Gobra's `--parseOnly --unparse` interpretation of annotation spellings and lexical edge cases, so a changed pin requires checking the reader again:
+
+```sh
+go test -tags integration ./internal/verify -run '^Test974' -count=1 -timeout 20m
+```
+
 ### Gobra proof progress
 
 Gobra has two limits under [#946's ratified plan](../.invariant/plans/issue-946.json). The container retains D-0144's **20-minute backstop**. Inside it, `--packageTimeout 1170s` gives Gobra **19 minutes 30 seconds** to finish the package and report. This deliberately loses thirty seconds of possible proof time without increasing the maximum wait. Startup and report writing also consume the outer budget; a report is not guaranteed. A member timeout at exit 1 and a package timeout at exit 0 are both gate errors, as is the container backstop. They produce no failed-Code receipt.

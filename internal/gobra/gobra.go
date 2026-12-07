@@ -103,15 +103,15 @@ var PackageTimeout = 19*time.Minute + 30*time.Second
 //
 // Run is the only place Invariant starts Gobra, so it reads every file it
 // would give Gobra first, and refuses the package if one passes Gobra
-// options (optionsMark). Then Gobra never runs: no container starts, the
-// result fails with an error for each line that holds the mark, and every
-// function is one Gobra never saw.
+// options (optionsMark) or supplies assumptions (#974). Then Gobra never
+// runs: no container starts, the result names every refused site, and
+// every function is one Gobra never saw.
 func Run(ctx context.Context, image, dir string, overflow bool) (Result, error) {
 	files, skipped, err := sources(dir)
 	if err != nil {
 		return Result{}, err
 	}
-	refused, err := optionRefusals(dir, files)
+	refused, err := sourceRefusals(dir, files)
 	if err != nil {
 		return Result{}, err
 	}
@@ -249,9 +249,9 @@ func HasHeader(src string) bool {
 // space, as ## (, it's no mark, and Gobra reads no options from it.
 const optionsMark = "##("
 
-// optionRefusals reads each of files, the ones Run gives Gobra, and refuses
-// every line that holds optionsMark.
-func optionRefusals(dir string, files []string) ([]string, error) {
+// sourceRefusals reads each of files, the ones Run gives Gobra, and refuses
+// every line that holds optionsMark and every assumption in its syntax.
+func sourceRefusals(dir string, files []string) ([]string, error) {
 	var refused []string
 	for _, f := range files {
 		b, err := os.ReadFile(filepath.Join(dir, f))
@@ -259,6 +259,7 @@ func optionRefusals(dir string, files []string) ([]string, error) {
 			return nil, err
 		}
 		refused = append(refused, inFileOptions(f, b)...)
+		refused = append(refused, assumptionRefusals(f, b)...)
 	}
 	return refused, nil
 }
