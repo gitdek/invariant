@@ -3,6 +3,7 @@ package plumbing
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -37,6 +38,9 @@ func TestKillIsSaidWithItsSignalAndLimit979(t *testing.T) {
 			"go, in the vet phase, was killed by signal 9 (SIGKILL): the kernel killed it when the sandbox's processes reached the container's 4 GiB memory limit."},
 		{"another signal", func(k Kill) Kill { k.Signal, k.SignalName, k.OutOfMemory = 6, "SIGABRT", false; return k },
 			"The test binary running example.com/m/heavy/TestBig in shard 3 was killed by signal 6 (SIGABRT), which the runner didn't send."},
+		// The kernel kills for memory only with SIGKILL (#993's review).
+		{"another signal while the kernel's count rose", func(k Kill) Kill { k.Signal, k.SignalName = 15, "SIGTERM"; return k },
+			"The test binary running example.com/m/heavy/TestBig in shard 3 was killed by signal 15 (SIGTERM), which the runner didn't send, while the kernel killed another of the sandbox's processes at the container's 4 GiB memory limit."},
 		{"a signal without a name", func(k Kill) Kill { k.Signal, k.SignalName, k.OutOfMemory = 64, "", false; return k },
 			"The test binary running example.com/m/heavy/TestBig in shard 3 was killed by signal 64, which the runner didn't send."},
 		{"a limit the record doesn't give", func(k Kill) Kill { k.MemoryLimit = ""; return k },
@@ -119,11 +123,7 @@ var _ = fmt.Sscanf
 	}
 	count := ""
 	if events != "" {
-		count = `var n int
-    b, err := os.ReadFile(` + strconv.Quote(events) + `)
-    if err != nil { t.Fatal(err) }
-    if _, err := fmt.Sscanf(string(b), "oom_kill %d", &n); err != nil { t.Fatal(err) }
-    if err := os.WriteFile(` + strconv.Quote(events) + `, []byte(fmt.Sprintf("oom_kill %d\n", n+1)), 0600); err != nil { t.Fatal(err) }`
+		count = counted979(events)
 	}
 	return src + `func TestKilled(t *testing.T) {
   t.Run("sub", func(t *testing.T) {
@@ -132,6 +132,17 @@ var _ = fmt.Sscanf
   })
 }
 `
+}
+
+// counted979 is a test's statements that count one kill in events, as the
+// kernel counts a process it killed for memory in the container's memory
+// events. They need fmt and os.
+func counted979(events string) string {
+	return `var n int
+    b, err := os.ReadFile(` + strconv.Quote(events) + `)
+    if err != nil { t.Fatal(err) }
+    if _, err := fmt.Sscanf(string(b), "oom_kill %d", &n); err != nil { t.Fatal(err) }
+    if err := os.WriteFile(` + strconv.Quote(events) + `, []byte(fmt.Sprintf("oom_kill %d\n", n+1)), 0600); err != nil { t.Fatal(err) }`
 }
 
 // memoryEvents979 has the runner read the container's memory events from
@@ -228,4 +239,105 @@ func TestCheckSaysKilledAcceptanceTestsAsKills979(t *testing.T) {
 		}
 	}
 	notSaid979(t, c.Problem)
+}
+
+// The kernel kills for memory only with SIGKILL, so a test binary that dies
+// of another signal while the kernel's count rises wasn't its memory kill:
+// another of the container's processes was. The record still says the count
+// rose, and the words name the limit without saying the kernel killed this
+// one (#993's review).
+func TestAnotherSignalIsntSaidAsTheKernelsKill979(t *testing.T) {
+	f := s397New(t)
+	events := filepath.Join(t.TempDir(), "memory.events")
+	memoryEvents979(t, f, events)
+	f.pkg(t, "heavy", "package heavy\n"+`import ("fmt"; "os"; "syscall"; "testing")
+func TestHealthy(t *testing.T) {}
+func TestTerminated(t *testing.T) {
+    `+counted979(events)+`
+    // Go's runtime ends the process with SIGTERM's own action.
+    if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil { t.Fatal(err) }
+    select {}
+}
+`)
+	f.contract(t, false)
+	f.warm(t)
+	r := f.run(t, 60*time.Second, 40*time.Second)
+	killedElsewhere979(t, r, "TestTerminated", 15, "SIGTERM")
+	if r.Interrupted || r.TimedOut || r.DeadlineExceeded {
+		t.Fatalf("a killed test was said as something else: %+v\n%s", r, r.Output)
+	}
+	s397Status(t, r, "heavy", "TestTerminated", "test", "killed")
+	s397Status(t, r, "heavy", "TestHealthy", "test", "passed")
+	notSaid979(t, r.Summary())
+}
+
+// When the kernel kills the test2json reading a test binary's output, the
+// binary dies of SIGPIPE at its next write, which isn't the kernel's memory
+// kill either. The converter the runner starts is go tool, which exits 1 when
+// the test2json it runs is killed, so test2json's own death is no kill record
+// (#993's review).
+func TestABrokenPipeIsntSaidAsTheKernelsKill979(t *testing.T) {
+	f := s397New(t)
+	events := filepath.Join(t.TempDir(), "memory.events")
+	memoryEvents979(t, f, events)
+	f.pkg(t, "heavy", "package heavy\n"+`import ("fmt"; "os"; "os/exec"; "strconv"; "strings"; "syscall"; "testing"; "time")
+func TestConverterKilled(t *testing.T) {
+    // The runner started this binary and, just before it, its converter,
+    // go tool test2json -t -p this package. go tool builds test2json or
+    // finds it in the build cache, then runs it as its child.
+    victim := 0
+    for try := 0; try < 400 && victim == 0; try++ {
+        time.Sleep(50 * time.Millisecond)
+        out, err := exec.Command("/bin/ps", "-A", "-o", "pid=,ppid=,args=").Output()
+        if err != nil { t.Fatal(err) }
+        parent, converters := map[int]int{}, []int{}
+        for _, l := range strings.Split(string(out), "\n") {
+            f := strings.Fields(l)
+            if len(f) < 3 { continue }
+            pid, _ := strconv.Atoi(f[0])
+            ppid, _ := strconv.Atoi(f[1])
+            parent[pid] = ppid
+            if strings.HasSuffix(f[2], "/test2json") && strings.HasSuffix(strings.Join(f[2:], " "), " -p example.com/shards397/heavy") {
+                converters = append(converters, pid)
+            }
+        }
+        for _, pid := range converters {
+            if parent[parent[pid]] == os.Getppid() { victim = pid }
+        }
+    }
+    if victim == 0 { t.Fatalf("no test2json appeared under go tool under this binary's runner %d", os.Getppid()) }
+    `+counted979(events)+`
+    if err := syscall.Kill(victim, syscall.SIGKILL); err != nil { t.Fatal(err) }
+    for i := 0; i < 1000; i++ { fmt.Println("still writing", i); time.Sleep(5 * time.Millisecond) }
+    t.Fatal("the test binary outlived its converter")
+}
+`)
+	f.contract(t, false)
+	f.warm(t)
+	r := f.run(t, 60*time.Second, 40*time.Second)
+	killedElsewhere979(t, r, "TestConverterKilled", 13, "SIGPIPE")
+	s397Status(t, r, "heavy", "TestConverterKilled", "test", "killed")
+}
+
+// killedElsewhere979 checks that heavy's test name is the run's only kill,
+// by the signal given while the kernel's count rose, and that the summary
+// begins with it, saying the kernel killed another process.
+func killedElsewhere979(t *testing.T, r Result, name string, signal int, signalName string) {
+	t.Helper()
+	if r.Passed() || len(r.Killed) != 1 {
+		t.Fatalf("kills: %+v\n%s", r.Killed, r.Output)
+	}
+	k := r.Killed[0]
+	if k.Phase != "test" || k.Package != "example.com/shards397/heavy" || k.Name != name || k.Shard < 1 || k.Shard > SandboxShards ||
+		k.Signal != signal || k.SignalName != signalName || k.MemoryLimit != "4 GiB" || !k.OutOfMemory {
+		t.Fatalf("the kill: %+v\n%s", k, r.Output)
+	}
+	want := fmt.Sprintf("The test binary running example.com/shards397/heavy/%s in shard %d was killed by signal %d (%s), which the runner didn't send, "+
+		"while the kernel killed another of the sandbox's processes at the container's 4 GiB memory limit.", name, k.Shard, signal, signalName)
+	if got := k.String(); got != want {
+		t.Errorf("the kill was said as\n %q\nwant %q", got, want)
+	}
+	if summary := r.Summary(); !strings.HasPrefix(summary, want+"\n") || strings.Contains(summary, "the kernel killed it") {
+		t.Errorf("the summary doesn't begin with the kill, or says the kernel killed it:\n%s", summary)
+	}
 }

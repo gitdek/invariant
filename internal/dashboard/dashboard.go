@@ -2180,11 +2180,17 @@ func (s *Server) logf(format string, args ...any) {
 	}
 }
 
+// gunzipHint is the most of a gzip trailer's size gunzip believes. Nothing
+// checks the trailer until the end, and a damaged one on a few MB of gzip can
+// claim 4 GiB, which the buffer would reserve and zero before the checksum
+// failed. The largest state the tests store is 128 MiB (#993's review).
+const gunzipHint = 256 << 20
+
 // gunzip unzips b into a buffer of the size its trailer gives, rather than
 // one that doubles past it with a copy at each step: a stored state can hold
-// every source of a draft several times (#979). The size is only a hint. A
-// larger one than DEFLATE can expand b to is ignored, and a wrong one costs
-// only the growth.
+// every source of a draft several times (#979). The size is only a hint. It
+// is believed only up to what DEFLATE can expand b to and up to gunzipHint,
+// and output past it grows the buffer by doubling, as without the hint.
 func gunzip(b []byte) ([]byte, error) {
 	r, err := gzip.NewReader(bytes.NewReader(b))
 	if err != nil {
@@ -2194,7 +2200,7 @@ func gunzip(b []byte) ([]byte, error) {
 	var out bytes.Buffer
 	if n := len(b); n >= 18 {
 		if size := int64(binary.LittleEndian.Uint32(b[n-4:])); size <= 1032*int64(n) {
-			out.Grow(int(size) + bytes.MinRead)
+			out.Grow(int(min(size, gunzipHint)) + bytes.MinRead)
 		}
 	}
 	_, err = out.ReadFrom(r)

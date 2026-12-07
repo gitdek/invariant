@@ -3,9 +3,11 @@ package dashboard
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -188,6 +190,36 @@ func TestGunzipSizesFromTrailer979(t *testing.T) {
 	}
 	if _, err := gunzip(zip(body)[:100]); err == nil {
 		t.Fatal("a cut-off body was unzipped")
+	}
+}
+
+// A damaged trailer on a gzip large enough that DEFLATE's bound lets a 4 GiB
+// claim through reserves no more than gunzipHint, and the checksum still
+// fails (#993's review).
+func TestGunzipBelievesATrailerOnlyUpToItsHint979(t *testing.T) {
+	random := make([]byte, 4300<<10)
+	if _, err := rand.Read(random); err != nil {
+		t.Fatal(err)
+	}
+	var gz bytes.Buffer
+	w := gzip.NewWriter(&gz)
+	if _, err := w.Write(random); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	damaged := gz.Bytes()
+	if 1032*int64(len(damaged)) < math.MaxUint32 {
+		t.Fatalf("a gzip of %d bytes doesn't let a 4 GiB claim past DEFLATE's bound", len(damaged))
+	}
+	binary.LittleEndian.PutUint32(damaged[len(damaged)-4:], math.MaxUint32)
+	got, err := gunzip(damaged)
+	if !errors.Is(err, gzip.ErrChecksum) || !bytes.Equal(got, random) {
+		t.Fatalf("gunzip gave %d bytes and %v; want all %d and the checksum error", len(got), err, len(random))
+	}
+	if cap(got) > gunzipHint+1<<20 {
+		t.Fatalf("a trailer that claims 4 GiB reserved %d MiB, past the %d MiB hint", cap(got)>>20, gunzipHint>>20)
 	}
 }
 

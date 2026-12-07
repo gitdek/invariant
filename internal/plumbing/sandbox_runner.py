@@ -254,6 +254,10 @@ class Runner:
                     self.kill(converter)
                     conversion_code = None
                 if conversion_code != 0 and not timed_out and not self.stop_signal:
+                    # The converter is go tool, which exits 1 when the
+                    # test2json it runs is killed, so only a kill of go
+                    # itself comes here; test2json's reads as an
+                    # interrupted conversion (#993's review).
                     if conversion_code is not None and conversion_code < 0:
                         killed = -conversion_code
                         self.killed(phase, "test2json", killed, oom_before, **(kill_fields or {}))
