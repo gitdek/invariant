@@ -11,7 +11,9 @@
 # the pinned tlapm's. A path that matches neither, such as the factory's, or
 # any doc, can't change what they check. Every other package their tests
 # import, which internal/ci's test reads from Go's import graph, can change
-# both, and so can the module and this workflow (#436).
+# both, and so can the module and this workflow (#436). The drafter, the
+# sandbox and the packages they import count among them, so a test of
+# internal/verify can draft a proposal (#669).
 set -euo pipefail
 export LC_ALL=C
 
@@ -24,7 +26,7 @@ while IFS= read -r f || [ -n "$f" ]; do
       tlaps=true ;;
     internal/verify/python*|internal/verify/*.py|internal/verify/declared_refusal*|cmd/invariant/*)
       python=true ;;
-    internal/verify/*|internal/conformance/*|internal/decisions/*|internal/gobra/*|internal/mcp/*|internal/project/*|internal/receipt/*|internal/statechart/*|internal/tla/*|internal/tlc/*|internal/toolchain/*|factory/decision-state/*|factory/ids/*|factory/journal-merges/*|factory/store-journal/*|go.mod|go.sum|.github/*)
+    internal/verify/*|internal/conformance/*|internal/decisions/*|internal/formalize/*|internal/gobra/*|internal/mcp/*|internal/plumbing/*|internal/project/*|internal/receipt/*|internal/regular/*|internal/repository/*|internal/statechart/*|internal/synth/*|internal/tla/*|internal/tlc/*|internal/toolchain/*|factory/decision-state/*|factory/ids/*|factory/journal-merges/*|factory/store-journal/*|go.mod|go.sum|.github/*)
       python=true tlaps=true ;;
   esac
 done
