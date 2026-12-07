@@ -60,7 +60,12 @@ var builtinBudgets = map[string]sandboxBudget{
 	"internal/verify":   {SandboxVerifyTimeout, SandboxVerifyShardTimeout},
 	"internal/factory":  {SandboxLongTimeout, SandboxLongShardTimeout},
 	"internal/plumbing": {SandboxLongTimeout, SandboxLongShardTimeout},
-	// Since #944 its suite takes more than ten minutes in the sandbox (#968).
+	// Since #968, which took #963's check for one that ran out of time. The
+	// kernel had killed it at the container's memory limit (#979). The
+	// package's whole check took 1 minute 33 seconds on 2026-12-07, but with
+	// its heaviest tests together its container still filled its 4 GiB and
+	// swapped 2.9 GiB, and seven times that check, the margin the table
+	// gives internal/factory, is within a minute of the ordinary twelve.
 	"internal/dashboard": {SandboxLongTimeout, SandboxLongShardTimeout},
 }
 
