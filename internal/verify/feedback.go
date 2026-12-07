@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/gitdek/invariant/internal/gobra"
 	"github.com/gitdek/invariant/internal/tlc"
 )
 
@@ -112,19 +113,23 @@ func Feedback(r *Report) string {
 		section("Build: go vet and go test", "```", lastLines(r.Build.Output, 60), "```")
 	}
 	properties := ""
+	progress := ""
+	if r.Code != nil {
+		progress = gobra.Progress(r.Code.Members)
+	}
 	if len(r.Properties) > 0 {
 		properties = " every property held under the fairness,"
 	}
 	if len(failed) == 0 && r.ModelOnly {
 		return fmt.Sprintf("The model checks out. TLC explored %d states (depth %d) and found no invariant violated and no deadlock, "+
-			"every witness was reached,%s and every known bug was caught.", d.DistinctStates, d.Depth, properties) + bugReplayFeedback(r) + tlcAttemptsFeedback(r.TLCAttempts)
+			"every witness was reached,%s and every known bug was caught.", d.DistinctStates, d.Depth, properties) + progress + bugReplayFeedback(r) + tlcAttemptsFeedback(r.TLCAttempts)
 	}
 	if len(failed) == 0 {
 		return fmt.Sprintf("The gate passed. Every check passed: TLC explored %d states (depth %d), every witness was reached,%s "+
 			"every known bug was caught, the code-level evidence holds (%s), and the build is green.",
-			d.DistinctStates, d.Depth, properties, r.Assurance) + bugReplayFeedback(r) + tlcAttemptsFeedback(r.TLCAttempts)
+			d.DistinctStates, d.Depth, properties, r.Assurance) + progress + bugReplayFeedback(r) + tlcAttemptsFeedback(r.TLCAttempts)
 	}
-	return fmt.Sprintf("The gate failed. What to fix: %s.\n%s", strings.Join(failed, "; "), b.String()) + bugReplayFeedback(r) + tlcAttemptsFeedback(r.TLCAttempts)
+	return fmt.Sprintf("The gate failed. What to fix: %s.\n%s", strings.Join(failed, "; "), b.String()) + progress + bugReplayFeedback(r) + tlcAttemptsFeedback(r.TLCAttempts)
 }
 
 func bugReplayFeedback(r *Report) string {
