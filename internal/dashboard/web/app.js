@@ -264,9 +264,10 @@
       // With several steps running, the chip counts them, and no one step's
       // checks are shown (D-0113). A step whose Codex run waits for its turn
       // isn't running yet, and is counted apart (#948), as is one that waits
-      // for an agent slot, when its watcher says so (#958).
-      const turns = n.waiting || 0, slots = n.slotWaits || 0;
-      const many = n.running + turns + slots > 1;
+      // for an agent slot, when its watcher says so (#958). The snapshot
+      // leaves out a count of none, which counts as none.
+      const running = n.running || 0, turns = n.waiting || 0, slots = n.slotWaits || 0;
+      const many = running + turns + slots > 1;
       const apart = [turns ? `${turns} waiting ${turns === 1 ? "its" : "their"} turn` : "", slots ? `${slots} waiting for a slot` : ""].filter(Boolean);
       const w = apart.length ? [n.running ? "factory pulse" : "factory", [n.running ? `${n.running} running` : "", ...apart].filter(Boolean).join(", ")]
         : many ? ["factory pulse", `${n.running} steps running`]

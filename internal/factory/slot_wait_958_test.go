@@ -324,3 +324,55 @@ func TestADraftQueuedForAnAgentSlotIsRecordedUntilItStarts958(t *testing.T) {
 		t.Fatalf("#10's draft ended as %q; want a proposal", got)
 	}
 }
+
+// With two agent slots, a step that waits names both holders, by issue,
+// whichever took its slot first. A holder that gives its slot back is named
+// no more as soon as it has, before any step takes that slot: here it goes
+// back to a channel of its own, so no step can, as for the moment before
+// the next step waiting takes it (#958).
+func TestAHolderThatGivesItsSlotBackIsNamedNoMore958(t *testing.T) {
+	at := time.Date(2026, 11, 19, 14, 44, 0, 0, time.UTC)
+	f := &Factory{Parallel: 2, GitHub: &slot958Hub{closed: map[int]bool{}}, recheck: time.Hour, Now: func() time.Time { return at }}
+	heard := &slot958Heard{t: t}
+	f.Activity = heard.hear
+	ctx := context.Background()
+	for _, n := range []int{950, 940, 930} {
+		if started, err := f.start(ctx, n, 0); err != nil || !started {
+			t.Fatalf("#%d's step didn't start: %v", n, err)
+		}
+		f.doing(n, "formalizing")
+	}
+	release950, err := f.agentSlot(ctx, 950)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release940, err := f.agentSlot(ctx, 940)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := slot958Wait(ctx, f, 930)
+	slot958Waits(t, f, 930, at, 940, 950)
+
+	spare := make(chan struct{}, 1)
+	spare <- struct{}{}
+	f.giveSlot(950, spare)
+	slot958Waits(t, f, 930, at, 940)
+	if s, ok := heard.last(930); !ok || s.Slot == nil || !slices.Equal(s.Slot.Holders, []int{940}) {
+		t.Errorf("Activity last heard #930 as %+v; want it waiting for the slot #940 holds alone", s)
+	}
+
+	// #950's slot really goes back, and #930 takes it.
+	release950()
+	taken := slot958Ended(t, "#930's wait", done)
+	if taken.err != nil {
+		t.Fatalf("#930's wait ended with %v; want it to take the slot", taken.err)
+	}
+	if s := slot958Step(f, 930); s.Slot != nil {
+		t.Errorf("#930 holds a slot and reads %+v; want it waiting for none", s)
+	}
+	taken.release()
+	release940()
+	for _, n := range []int{950, 940, 930} {
+		f.end(n, f.now())
+	}
+}

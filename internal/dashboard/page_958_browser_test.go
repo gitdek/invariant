@@ -35,22 +35,40 @@ func TestThePageSaysAStepWaitsForASlot958(t *testing.T) {
 	for _, c := range []struct {
 		name   string
 		record bool
+		turns  bool // every step holding a slot waits for Codex's turn
 		expect string
 	}{
-		{"a watcher that records the waits", true, `{
+		{"a watcher that records the waits", true, false, `{
 			headline: "Building #944 · waiting for Codex's turn on #945 · waiting for a slot on #933, #934 and #947",
 			chip: "1 running, 1 waiting its turn, 3 waiting for a slot",
 			slotCards: ["#933", "#934", "#947"],
+			running: "#944",
+			turns: {"#945": "Waiting for Codex's turn, which #944's build holds."},
+			fleet: "working",
 		}`},
-		{"a watcher built before #958", false, `{
+		{"a watcher built before #958", false, false, `{
 			headline: "Building #944 · drafting #933, #934 and #947 · waiting for Codex's turn on #945",
 			chip: "4 running, 1 waiting its turn",
 			slotCards: [],
+			running: "#944",
+			turns: {"#945": "Waiting for Codex's turn, which #944's build holds."},
+			fleet: "working",
+		}`},
+		{"a watcher whose every step waits", true, true, `{
+			headline: "Waiting for Codex's turn on #944 and #945 · waiting for a slot on #933, #934 and #947",
+			chip: "2 waiting their turn, 3 waiting for a slot",
+			slotCards: ["#933", "#934", "#947"],
+			running: "",
+			turns: {"#944": "Waiting for Codex's turn. Its time starts", "#945": "Waiting for Codex's turn. Its time starts"},
+			fleet: "waiting its turn",
 		}`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			work, at := t.TempDir(), slot958At()
 			slot958Watcher(t, work, at, os.Getpid(), c.record)
+			if c.turns {
+				slot958AllWaitTheirTurn(t, work, at)
+			}
 			s := slot958Server(work)
 			s.Cache, s.Log = t.TempDir(), t.Logf
 			r := s.Repos[0]
@@ -128,11 +146,15 @@ const page958BrowserCheck = `
       assert(!waiting.querySelector(".dial").getClientRects().length, () => n + "'s card shows a clock");
     }
     assert(cards().length === 2 + expect.slotCards.length, () => "the cards are: " + cards().map((el) => text(el.querySelector(".live-title"))).join("; "));
-    const running = card("#944");
-    assert(!running.classList.contains("waiting") && /\d/.test(text(running.querySelector(".dial .big"))), () => "#944's running card has no clock");
-    assert(text(card("#945").querySelector(".live-now")).startsWith("Waiting for Codex's turn, which #944's build holds."), () => "#945's card says: " + text(card("#945").querySelector(".live-now")));
+    if (expect.running) {
+      const running = card(expect.running);
+      assert(!running.classList.contains("waiting") && /\d/.test(text(running.querySelector(".dial .big"))), () => expect.running + "'s running card has no clock");
+    }
+    for (const [n, says] of Object.entries(expect.turns)) {
+      assert(card(n).classList.contains("waiting") && text(card(n).querySelector(".live-now")).startsWith(says), () => n + "'s card says: " + text(card(n).querySelector(".live-now")));
+    }
     const system = [...document.querySelectorAll("#fleet .system")].find((el) => text(el.querySelector("h3")) === "invariant");
-    assert(system && text(system.querySelector(".state")) === "working", () => "Invariant's watcher in the fleet: " + text(system?.querySelector(".state")));
+    assert(system && text(system.querySelector(".state")) === expect.fleet, () => "Invariant's watcher in the fleet: " + text(system?.querySelector(".state")));
   }
   addEventListener("load", () => check().then(() => { document.body.dataset.page958 = "passed"; }, (e) => { document.body.dataset.page958 = "failed: " + e.message; }));
 })();

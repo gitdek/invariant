@@ -2,12 +2,17 @@ package dashboard
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
+
+	"github.com/gitdek/invariant/internal/github"
 )
 
 // slot958Card is a live card as the page reads it.
@@ -30,6 +35,7 @@ type slot958Card struct {
 type slot958Snapshot struct {
 	Now struct {
 		Headline  string `json:"headline"`
+		Detail    string `json:"detail"`
 		Running   int    `json:"running"`
 		Waiting   int    `json:"waiting"`
 		SlotWaits int    `json:"slotWaits"`
@@ -235,6 +241,145 @@ func TestAStaleSlotRecordIsNotShown958(t *testing.T) {
 	n, cards, _, live := slot958Read(t, slot958Server(gone), at.Add(90*time.Minute))
 	if n.Now.Running != 0 || n.Now.SlotWaits != 0 || len(cards) != 0 || strings.Contains(live, `"slot"`) {
 		t.Errorf("a watcher that's gone shows %d running, %d waiting for a slot and cards %v; want none of its steps", n.Now.Running, n.Now.SlotWaits, slot958Issues(cards))
+	}
+
+	// The watcher crashed: its status still names its PID, which no longer
+	// runs, so the page reads the status and shows none of its steps.
+	crashed := t.TempDir()
+	slot958Watcher(t, crashed, at, slot958DeadPID(t), true)
+	n, cards, snap, live := slot958Read(t, slot958Server(crashed), at.Add(90*time.Minute))
+	if n.Now.Running != 0 || n.Now.SlotWaits != 0 || len(cards) != 0 || strings.Contains(snap, `"slotWaits"`) || strings.Contains(live, `"slot"`) {
+		t.Errorf("a watcher that crashed shows %d running, %d waiting for a slot, the slot waits %v and the cards %v; want none of its steps",
+			n.Now.Running, n.Now.SlotWaits, n.Repos[0].Factory.SlotWaits, slot958Issues(cards))
+	}
+}
+
+// slot958DeadPID is the PID of a process that has exited and been reaped,
+// as a crashed watcher's status names it.
+func slot958DeadPID(t *testing.T) int {
+	t.Helper()
+	cmd := exec.Command("true")
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	pid := cmd.Process.Pid
+	if syscall.Kill(pid, 0) == nil {
+		t.Skipf("PID %d runs again already", pid)
+	}
+	return pid
+}
+
+// slot958AllWaitTheirTurn has #944's build wait for Codex's turn as #945's
+// draft does, its transcript there and empty, so that each step holding
+// one of the watcher's slots waits for its turn, which a run the page
+// doesn't read holds, as another repository's watcher's would.
+func slot958AllWaitTheirTurn(t *testing.T, work string, at time.Time) {
+	t.Helper()
+	for n, made := range map[int]time.Time{944: at.Add(10 * time.Second), 945: at.Add(70 * time.Second)} {
+		run := map[int]string{944: "build-944", 945: "formalize-945"}[n]
+		path := filepath.Join(stepDir(work, "gitdek/invariant", Step{Issue: n, Run: run}), "transcript.jsonl")
+		if err := os.WriteFile(path, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, made, made); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// slot958Titled is the server with each fixture issue open, titled, so the
+// headline can take one as its detail.
+func slot958Titled(work string, at time.Time) *Server {
+	s := slot958Server(work)
+	r := s.Repos[0]
+	for _, n := range []int{944, 945, 933, 934, 947} {
+		r.src.issues = append(r.src.issues, github.Issue{Number: n, Title: fmt.Sprintf("Issue %d", n), State: "open", Body: "Kind: plumbing\n\n/invariant solve",
+			User: person948, AuthorAssociation: "OWNER", CreatedAt: at.Add(-time.Hour).Format(time.RFC3339), Labels: []github.Label{{Name: "invariant"}}})
+	}
+	return s
+}
+
+// With every step that holds a slot waiting for Codex's turn, no step is
+// running (#958). The headline names both waits, counts none running and
+// takes no one issue's title, and the cards come in the order the steps
+// wait: for their turn, then for a slot.
+func TestEveryStepWaitsAndNoneRuns958(t *testing.T) {
+	work, at := t.TempDir(), slot958At()
+	slot958Watcher(t, work, at, os.Getpid(), true)
+	slot958AllWaitTheirTurn(t, work, at)
+	s := slot958Titled(work, at)
+	s.Cache, s.Log = t.TempDir(), t.Logf
+	n, cards, _, _ := slot958Read(t, s, at.Add(90*time.Minute))
+	want := "Waiting for Codex's turn on #944 and #945 · waiting for a slot on #933, #934 and #947"
+	if n.Now.Headline != want || n.Now.Running != 0 || n.Now.Waiting != 2 || n.Now.SlotWaits != 3 || n.Now.Detail != "" {
+		t.Errorf("the header says %q (%q), with %d running, %d waiting their turn and %d waiting for a slot; want %q, with no detail, and 0, 2 and 3",
+			n.Now.Headline, n.Now.Detail, n.Now.Running, n.Now.Waiting, n.Now.SlotWaits, want)
+	}
+	if got := slot958Issues(cards); !reflect.DeepEqual(got, []int{944, 945, 933, 934, 947}) {
+		t.Errorf("the cards are %v; want #944's and #945's runs waiting their turn, then the three waiting for a slot", got)
+	}
+}
+
+// A step waiting for a slot that no step the watcher lists holds, as for
+// the moment after the step holding it gave it back and ended, before the
+// step waiting takes it, leads the headline alone, with its issue's title
+// as the detail, and its card names no holder (#958).
+func TestALoneSlotWaitLeadsTheHeadline958(t *testing.T) {
+	work, at := t.TempDir(), slot958At()
+	const repo = "gitdek/invariant"
+	waits := Step{Issue: 933, Doing: "formalizing", Since: at, Slot: &SlotWait{Since: at.Add(time.Second), Holders: []int{944}}}
+	st := Status{PID: os.Getpid(), Repo: repo, Login: bot948.Login, Started: at, Heartbeat: at, Every: 30, Limit: 9000}
+	st.Update([]Step{waits}, at)
+	if err := WriteStatus(StatusPath(work, repo), st); err != nil {
+		t.Fatal(err)
+	}
+	s := slot958Titled(work, at)
+	s.Cache, s.Log = t.TempDir(), t.Logf
+	n, cards, _, live := slot958Read(t, s, at.Add(90*time.Minute))
+	if n.Now.Headline != "Waiting for a slot on #933" || n.Now.Detail != "Issue 933" || n.Now.Running != 0 || n.Now.SlotWaits != 1 {
+		t.Errorf("the header says %q (%q), with %d running and %d waiting for a slot; want #933 waiting for a slot, titled, and none running",
+			n.Now.Headline, n.Now.Detail, n.Now.Running, n.Now.SlotWaits)
+	}
+	if len(cards) != 1 || cards[0].Slot == nil || cards[0].Slot.HeldBy == nil || len(cards[0].Slot.HeldBy) != 0 || !strings.Contains(live, `"heldBy":[]`) {
+		t.Errorf("the cards are %+v; want #933's, waiting for a slot that names no holder", cards)
+	}
+}
+
+// Only the watcher's own steps that are doing something, and don't wait for
+// a slot themselves, are named as holding its slots, and only an agent's
+// draft, answer or build waits for one (#958). A step doing nothing yet, or
+// waiting for a slot, that a record names is left out, and a ratification
+// that carries a record still counts as running, with no card.
+func TestOnlyAWatchersWorkingStepsHoldItsSlots958(t *testing.T) {
+	work, at := t.TempDir(), slot958At()
+	const repo = "gitdek/invariant"
+	build := Step{Issue: 944, Doing: "building", Since: at, Agent: "codex", Run: "build-944"}
+	idle := Step{Issue: 960, Since: at.Add(time.Minute)}
+	ratifying := Step{Issue: 961, Doing: "ratifying", Since: at.Add(2 * time.Minute), Slot: &SlotWait{Since: at.Add(2 * time.Minute), Holders: []int{944}}}
+	first := Step{Issue: 933, Doing: "formalizing", Since: at.Add(3 * time.Minute), Slot: &SlotWait{Since: at.Add(3 * time.Minute), Holders: []int{934, 944, 960}}}
+	second := Step{Issue: 934, Doing: "formalizing", Since: at.Add(4 * time.Minute), Slot: &SlotWait{Since: at.Add(4 * time.Minute), Holders: []int{944}}}
+	st := Status{PID: os.Getpid(), Repo: repo, Login: bot948.Login, Started: at, Heartbeat: at, Every: 30, Limit: 9000}
+	st.Update([]Step{build, idle, ratifying, first, second}, at)
+	if err := WriteStatus(StatusPath(work, repo), st); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(stepDir(work, repo, build), "transcript.jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"timestamp":"`+at.Add(time.Second).Format(time.RFC3339Nano)+`","type":"invariant.workspace","cwd":"/nowhere"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	n, cards, _, _ := slot958Read(t, slot958Server(work), at.Add(90*time.Minute))
+	if n.Now.Running != 2 || n.Now.SlotWaits != 2 || !reflect.DeepEqual(n.Repos[0].Factory.SlotWaits, []int{933, 934}) {
+		t.Errorf("the header counts %d running and %d waiting for a slot, %v; want #944's build and #961's ratification running, and #933 and #934 waiting",
+			n.Now.Running, n.Now.SlotWaits, n.Repos[0].Factory.SlotWaits)
+	}
+	if got := slot958Issues(cards); !reflect.DeepEqual(got, []int{944, 933, 934}) {
+		t.Fatalf("the cards are %v; want #944's build, then #933's and #934's waits", got)
+	}
+	if c := cards[1]; c.Slot == nil || !reflect.DeepEqual(c.Slot.HeldBy, []Holder{{Repo: repo, Issue: 944, Doing: "building"}}) {
+		t.Errorf("#933's card waits %+v; want it held by #944's build alone, leaving out #934, which waits too, and #960, which does nothing yet", c.Slot)
 	}
 }
 
