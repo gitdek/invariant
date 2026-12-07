@@ -49,11 +49,22 @@ func (e comparisonEvidence) checked() (string, string, string) {
 	var err error
 	if p.Reader.Comparison != nil {
 		if why := comparisonUnavailable(p.Reader.Comparison); why != "" {
+			if proposalBugPanels(p) != "" {
+				svg, err := p.Reader.Comparison.BugPathsSVG()
+				if err != nil {
+					return "reader_render", err.Error(), ""
+				}
+				return "too_large", why, svg
+			}
 			return "too_large", why, ""
 		}
 		svg, err = p.Reader.Comparison.SVG()
 	} else if l := p.Reader.Limitation; l != nil {
-		return "too_large", readerLimitMessage(l), ""
+		svg, err := l.SVG()
+		if err != nil {
+			return "reader_render", err.Error(), ""
+		}
+		return "too_large", readerLimitMessage(l), svg
 	} else {
 		svg, err = p.Reader.Chart.SVG()
 	}
@@ -69,7 +80,7 @@ const comparisonHTML = `<!doctype html>
 <div class="hero">{{template "hero" .View}}<p class="lede" data-reader-reason>{{.Presentation.Message}}</p>{{template "reader-details" .Details}}{{template "links" .View}}</div>
 <div class="chart">{{if .Posters}}<picture><source media="(prefers-reduced-motion: reduce)" srcset="{{.Posters.Still}}"><img class="poster" src="{{.Posters.Animated}}" alt="Checked state chart for {{.Evidence.Proposal.Name}}"></picture>
 {{if .Presentation.SVG}}<p><a href="{{.Presentation.SVG}}">Open the complete evidence image, with the full report</a></p>{{end}}{{else if .Presentation.SVG}}<p><a href="{{.Presentation.SVG}}">Open standalone SVG at full size</a></p><img src="{{.Presentation.SVG}}" alt="Checked proposal comparison and complete bounded evidence">{{end}}</div>
-{{if .Evidence.Proposal}}<section><h2>The rules you would ratify</h2><p class="note">Ratifying pins these by hash. The factory then writes the code or driver, and CI checks every step against them.</p>{{template "rules" .View}}</section>
+{{.BugPanels}}{{if .Evidence.Proposal}}<section><h2>The rules you would ratify</h2><p class="note">Ratifying pins these by hash. The factory then writes the code or driver, and CI checks every step against them.</p>{{template "rules" .View}}</section>
 <section><h2>Checked bounds</h2><p class="note">TLC explored every state the draft model reaches within these.</p>{{template "bounds" .View}}</section>{{end}}
 <p class="meta">Presentation: <code>{{.Presentation.Fingerprint}}</code><br>Format: {{.Presentation.Format}}</p>
 <p class="foot">These proposed rules await ratification. The comparison describes bounded, view-qualified charts and does not establish behavioral equivalence.</p>
@@ -103,13 +114,23 @@ func makeComparison(e comparisonEvidence) readerPage {
 	view := proposalView(e)
 	evidence := readerHash(readerJSON(e))
 	details := proposalDetails(e)
+	var bugPanels template.HTML
+	if svg != "" {
+		bugPanels = proposalBugPanels(e.Proposal)
+	}
+	identityTemplate := comparisonHTML
+	if bugPanels == "" {
+		// The additive empty slot must not invalidate historical page URLs.
+		identityTemplate = strings.Replace(identityTemplate, "{{.BugPanels}}", "", 1)
+	}
 	key := readerHash(readerJSON(struct {
 		EvidenceSHA256                 string
 		Status, Message, SVG, Template string
 		Poster, Still                  string `json:",omitempty"`
 		View                           evidenceView
 		Details                        string
-	}{evidence, status, message, svg, comparisonHTML, poster, still, view, details.fingerprint()}))
+		BugPanels                      string `json:",omitempty"`
+	}{evidence, status, message, svg, identityTemplate, poster, still, view, details.fingerprint(), string(bugPanels)}))
 	p.Fingerprint = key
 	base := "/reader/" + strings.TrimPrefix(key, "sha256:")
 	p.Page = base + ".html"
@@ -127,8 +148,9 @@ func makeComparison(e comparisonEvidence) readerPage {
 		Posters      *PosterLinks
 		Details      readerDetails
 		View         evidenceView
-	}{e, p, posters, details, view})
-	return readerPage{repo: e.Repo, presentation: p, posters: posters, html: b.Bytes(), svg: []byte(svg), poster: []byte(poster), still: []byte(still)}
+		BugPanels    template.HTML
+	}{e, p, posters, details, view, bugPanels})
+	return boundedBugPage(readerPage{repo: e.Repo, presentation: p, posters: posters, html: b.Bytes(), svg: []byte(svg), poster: []byte(poster), still: []byte(still)}, proposalHasBugPaths(e.Proposal))
 }
 
 func (s *Server) comparisonFile(key string) string {

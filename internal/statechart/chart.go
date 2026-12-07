@@ -27,6 +27,7 @@ type Input struct {
 	Lock       project.Lock
 	Invariants map[string]map[string]bool
 	Temporal   []tlc.TraceFile
+	Bugs       []BugCheck `json:"bugs,omitempty"`
 }
 
 type Result struct {
@@ -117,6 +118,15 @@ func Compute(ctx context.Context, in Input, data []byte) (result *Result, err er
 	if err != nil {
 		return nil, err
 	}
+	paths, err := computeBugPaths(ctx, in.Bugs, in.Lock, graphSource(in.Graph), data)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if r, ok := err.(*Refusal); ok && r.Limitation != nil {
+			r.Limitation.BugPaths = paths
+		}
+	}()
 	if err := workLimit(in, data, invariants); err != nil {
 		return nil, err
 	}
@@ -246,6 +256,7 @@ func Compute(ctx context.Context, in Input, data []byte) (result *Result, err er
 	if err != nil {
 		return nil, err
 	}
+	result.Report.BugPaths = paths
 	if l, err := result.EvidenceLimit("", "projection"); err != nil {
 		return nil, err
 	} else if l != nil {

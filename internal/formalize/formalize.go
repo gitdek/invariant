@@ -611,7 +611,7 @@ func checkWithContext(ctx context.Context, ws string, tc toolchain.Toolchain, au
 	// replay path that couldn't be prepared says nothing of the view, which
 	// is checked whether or not the path was.
 	refused := replayPrepared(r)
-	err = p.computeReader(ctx, filepath.Join(dir, filepath.Dir(p.Manifest().Module)), tc, r.Design.DistinctStates)
+	err = p.computeReader(ctx, filepath.Join(dir, filepath.Dir(p.Manifest().Module)), tc, r.Design.DistinctStates, r.Reader)
 	if err == nil && refused == nil {
 		err = p.computeComparison(ctx, ws, tc, authority, memo)
 	}

@@ -19,6 +19,7 @@ import (
 	"github.com/gitdek/invariant/internal/tla"
 	"github.com/gitdek/invariant/internal/tlc"
 	"github.com/gitdek/invariant/internal/toolchain"
+	"github.com/gitdek/invariant/internal/verify"
 )
 
 // Reader is computed by the check, never read from an agent's derived files.
@@ -647,11 +648,31 @@ type comparisonReference struct {
 	Fingerprint string `json:"fingerprint"`
 }
 
-func (p *Proposal) computeReader(ctx context.Context, dir string, tc toolchain.Toolchain, states int64) error {
+func (p *Proposal) computeReader(ctx context.Context, dir string, tc toolchain.Toolchain, states int64, checked *verify.Reader) error {
 	p.Reader = nil
 	runner := tlc.Runner{Image: tc.JavaImage, Jar: tc.TLCJar}
-	chart, limitation, err := statechart.Read(ctx, runner, dir, p.Module,
-		project.Lock{Bounds: p.Bounds, Statements: p.Statements}, []byte(p.View), states)
+	var chart *statechart.Result
+	var limitation *statechart.Limitation
+	var err error
+	if checked != nil {
+		if checked.Unavailable != nil {
+			return fmt.Errorf("reader: %s", checked.Unavailable.Message)
+		}
+		b, e := json.Marshal(checked)
+		if e != nil {
+			return e
+		}
+		var detached verify.Reader
+		d := json.NewDecoder(bytes.NewReader(b))
+		d.UseNumber()
+		if e := d.Decode(&detached); e != nil {
+			return e
+		}
+		chart, limitation = detached.Chart, detached.Limitation
+	} else {
+		chart, limitation, err = statechart.Read(ctx, runner, dir, p.Module,
+			project.Lock{Bounds: p.Bounds, Statements: p.Statements}, []byte(p.View), states)
+	}
 	if err != nil {
 		return err
 	}
@@ -722,6 +743,19 @@ func (p *Proposal) ValidateReader() error {
 	}
 	if r.Fingerprint != want {
 		return fmt.Errorf("reader evidence is stale: model, includes, view, bounds, statements, tools or artifact changed; check the draft again")
+	}
+	var paths []statechart.BugPath
+	var source statechart.Source
+	if r.Chart != nil {
+		paths, source = r.Chart.Report.BugPaths, r.Chart.Report.Source
+	} else {
+		paths, source = r.Limitation.BugPaths, r.Limitation.Source
+	}
+	if len(paths) > 0 {
+		if err := statechart.ValidateBugPaths(context.Background(), paths, project.Lock{Bounds: p.Bounds, Statements: p.Statements}, source,
+			statechart.BugSourceSnapshot(p.ModuleText, p.View, p.Includes), []byte(p.View)); err != nil {
+			return err
+		}
 	}
 	var comparison *statechart.Comparison
 	if c := r.Comparison; c != nil {

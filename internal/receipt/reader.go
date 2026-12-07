@@ -15,7 +15,7 @@ const noReader = "\nNo reader chart is available. Supply .invariant/view.json an
 // Rendering is read-only, including for reports decoded from older archives.
 // An undrawable supplied chart produces a diagnostic copy, never a partial chart.
 func renderReader(r *verify.Reader) (*verify.Reader, string) {
-	if r == nil || (r.Chart == nil && r.Comparison == nil) {
+	if r == nil || (r.Chart == nil && r.Comparison == nil && (r.Limitation == nil || len(r.Limitation.BugPaths) == 0)) {
 		return r, ""
 	}
 	svg, err := r.SVG()
@@ -63,6 +63,7 @@ func readerMarkdown(r *verify.Reader) string {
 		} else {
 			fmt.Fprintf(&b, "The chart is not drawn (too_large): TLC reached %d states, more than the %d states charts are drawn for. The view is well-formed, but its mappings and hiding were not evaluated. This adds no proof claim.\n", l.Actual, l.Limit)
 		}
+		b.WriteString(statechart.BugPathsMarkdown(l.BugPaths))
 	} else if r.Chart != nil {
 		b.WriteString(statechart.BoundsMarkdown(r.Chart.Report.Source.Config.Constants))
 		b.WriteString(r.Chart.Markdown())

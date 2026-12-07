@@ -5,8 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 
 	"github.com/gitdek/invariant/internal/project"
+	"github.com/gitdek/invariant/internal/tla"
 	"github.com/gitdek/invariant/internal/tlc"
 )
 
@@ -22,7 +25,7 @@ func (e *ReadError) Unwrap() error { return e.Err }
 
 // Read computes explanatory evidence from the same source snapshot and lock
 // as the model check. A limitation never carries a partial chart.
-func Read(ctx context.Context, runner GraphDumper, dir, module string, lock project.Lock, view []byte, states int64) (result *Result, limitation *Limitation, failure error) {
+func Read(ctx context.Context, runner GraphDumper, dir, module string, lock project.Lock, view []byte, states int64, bugs ...BugCheck) (result *Result, limitation *Limitation, failure error) {
 	defer func() {
 		if cause := context.Cause(ctx); cause != nil {
 			result, limitation, failure = nil, nil, cause
@@ -62,6 +65,28 @@ func Read(ctx context.Context, runner GraphDumper, dir, module string, lock proj
 	if err != nil {
 		return nil, nil, &ReadError{Source: source, Err: err}
 	}
+	for i := range bugs {
+		if bugs[i].Source.Tool == (tlc.GraphTool{}) && bugs[i].Source.TLC == "" {
+			bugs[i].Source.Tool, bugs[i].Source.TLC = source.Tool, source.TLC
+		}
+	}
+	if len(bugs) > 0 {
+		model, err := os.ReadFile(filepath.Join(dir, module+".tla"))
+		if err != nil {
+			return nil, nil, &ReadError{Source: source, Err: err}
+		}
+		includes, err := tla.Siblings(dir, module+".tla")
+		if err != nil {
+			return nil, nil, &ReadError{Source: source, Err: err}
+		}
+		snapshot := BugSourceSnapshot(string(model), string(view), includes)
+		for _, b := range bugs {
+			if b.Snapshot.Model != snapshot.Model || b.Snapshot.View != snapshot.View || !maps.Equal(b.Snapshot.Includes, snapshot.Includes) {
+				return nil, nil, &ReadError{Source: source, Err: fmt.Errorf("known-bug source snapshot differs from reader inputs")}
+			}
+		}
+	}
+	in.Bugs = EvaluateBugs(ctx, runner, dir, source, lock, bugs)
 	err = workLimit(in, view, invariants)
 	if err == nil {
 		in.Invariants, err = EvaluateRules(ctx, runner, dir, *graph, lock)
@@ -73,6 +98,15 @@ func Read(ctx context.Context, runner GraphDumper, dir, module string, lock proj
 	if err != nil {
 		var refusal *Refusal
 		if !errors.As(err, &refusal) || refusal.Code != "too_large" {
+			return nil, nil, &ReadError{Source: source, Err: err}
+		}
+		if len(in.Bugs) > 0 && len(refusal.Limitation.BugPaths) == 0 {
+			refusal.Limitation.BugPaths, err = computeBugPaths(ctx, in.Bugs, lock, source, view)
+			if err != nil {
+				return nil, nil, &ReadError{Source: source, Err: err}
+			}
+		}
+		if err := refusal.Limitation.CheckBugPathVolume(); err != nil {
 			return nil, nil, &ReadError{Source: source, Err: err}
 		}
 		return nil, refusal.Limitation, nil
