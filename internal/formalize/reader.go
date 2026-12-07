@@ -697,6 +697,9 @@ func (p *Proposal) readerFingerprint() (string, error) {
 // ValidateReader refuses missing or stale evidence before new publication.
 // Older proposals without a reader remain readable and writable as before.
 func (p *Proposal) ValidateReader() error {
+	if err := p.validateMistakes(); err != nil {
+		return err
+	}
 	r := p.Reader
 	if r == nil || p.View == "" {
 		return fmt.Errorf("reader evidence is missing: check the modeled draft with view.json before publishing")

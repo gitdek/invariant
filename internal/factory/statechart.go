@@ -18,6 +18,7 @@ func previewForksComment(forks []formalize.Fork, m Marker) string {
 		for _, o := range f.Options {
 			fmt.Fprintf(&b, "\n**%s.** %s\n", tableLiteral(o.ID), tableLiteral(o.Says))
 			if v := o.Preview; v != nil && v.Model != nil {
+				b.WriteString(mistakeComment(v.Model))
 				b.WriteString(readerComment(v.Model))
 			}
 		}

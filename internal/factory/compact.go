@@ -148,7 +148,10 @@ func compactForksComment(forks []formalize.Fork, m Marker, evidence string) stri
 			fmt.Fprintf(&b, "\n**%s.** %s\n", tableLiteral(o.ID), tableLiteral(o.Says))
 			if v := o.Preview; v != nil {
 				b.WriteString("\n" + compactStatements(v.Model))
-				fmt.Fprintf(&b, "\n**Already checked** against this unratified model-only alternative, within %s: %s\n", bounds(v.Model.Bounds), checked(v.Receipt))
+				b.WriteString(mistakeComment(v.Model))
+				if v.Receipt != nil {
+					fmt.Fprintf(&b, "\n**Already checked** against this unratified model-only alternative, within %s: %s\n", bounds(v.Model.Bounds), checked(v.Receipt))
+				}
 				b.WriteString(readerCommentWithEvidence(v.Model, evidence))
 				if v.Model.Reader.Chart == nil {
 					for _, fork := range slices.Sorted(maps.Keys(v.Choices)) {

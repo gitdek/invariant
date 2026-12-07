@@ -1,10 +1,13 @@
 package formalize
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"github.com/gitdek/invariant/internal/synth"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -81,14 +84,18 @@ func TestReadRejectsBadDrafts(t *testing.T) {
 		edits map[string]func(string) string
 		want  string
 	}{
-		"slug":         {map[string]func(string) string{"proposal.json": replace(`"bounded-buffer"`, `"Bounded Buffer"`)}, "kebab case"},
-		"module name":  {map[string]func(string) string{"BoundedBuffer.tla": replace("MODULE BoundedBuffer", "MODULE Buffer")}, "must begin with ---- MODULE BoundedBuffer"},
-		"no module":    {map[string]func(string) string{"proposal.json": replace(`"module": "BoundedBuffer"`, `"module": "Missing"`)}, "Missing.tla can't be read"},
-		"undefined":    {map[string]func(string) string{"proposal.json": replace(`"name": "CanFill"`, `"name": "CanOverflow"`)}, "CanOverflow"},
-		"bad expect":   {map[string]func(string) string{"proposal.json": replace(`"expect": "WithinCap"`, `"expect": "Nope"`)}, "isn't a ratified invariant"},
-		"no spec":      {map[string]func(string) string{"proposal.json": replace(`"kind": "spec"`, `"kind": "invariant"`)}, `want exactly one statement of kind "spec"`},
-		"lonely fork":  {map[string]func(string) string{"proposal.json": replace(`"forks": []`, `"forks": [{"id": "F1", "question": "Which?", "options": [{"id": "A", "says": "This."}]}]`)}, "at least two options"},
-		"model is not": {map[string]func(string) string{"proposal.json": replace(`"name": "CanFill"`, `"name": "Next"`)}, "belongs to the factory's model"},
+		"slug":                       {map[string]func(string) string{"proposal.json": replace(`"bounded-buffer"`, `"Bounded Buffer"`)}, "kebab case"},
+		"module name":                {map[string]func(string) string{"BoundedBuffer.tla": replace("MODULE BoundedBuffer", "MODULE Buffer")}, "must begin with ---- MODULE BoundedBuffer"},
+		"no module":                  {map[string]func(string) string{"proposal.json": replace(`"module": "BoundedBuffer"`, `"module": "Missing"`)}, "Missing.tla can't be read"},
+		"undefined":                  {map[string]func(string) string{"proposal.json": replace(`"name": "CanFill"`, `"name": "CanOverflow"`)}, "CanOverflow"},
+		"bad expect":                 {map[string]func(string) string{"proposal.json": replace(`"expect": "WithinCap"`, `"expect": "Nope"`)}, "isn't a ratified invariant"},
+		"no spec":                    {map[string]func(string) string{"proposal.json": replace(`"kind": "spec"`, `"kind": "invariant"`)}, `want exactly one statement of kind "spec"`},
+		"lonely fork":                {map[string]func(string) string{"proposal.json": replace(`"forks": []`, `"forks": [{"id": "F1", "question": "Which?", "options": [{"id": "A", "says": "This."}]}]`)}, "at least two options"},
+		"model is not":               {map[string]func(string) string{"proposal.json": replace(`"name": "CanFill"`, `"name": "Next"`)}, "belongs to the factory's model"},
+		"second mistake reference":   {map[string]func(string) string{"proposal.json": replace(`"forks": []`, `"mistakes": [{"says": "Appending after checking capacity.", "bugs": ["PutWhenFull", "Put"]}]`)}, `bug reference 2 "Put"`},
+		"mistake reference case":     {map[string]func(string) string{"proposal.json": replace(`"forks": []`, `"mistakes": [{"says": "Appending after checking capacity.", "bugs": ["putwhenfull"]}]`)}, `"putwhenfull" is not a declared statement`},
+		"empty mistake dispositions": {map[string]func(string) string{"proposal.json": replace(`"forks": []`, `"mistakes": [{"says": "Dropping a handoff.", "bugs": [], "reason": "\t\n"}]`)}, "needs bugs or a nonblank reason"},
+		"blank reason beside bugs":   {map[string]func(string) string{"proposal.json": replace(`"forks": []`, `"mistakes": [{"says": "Appending after checking capacity.", "bugs": ["PutWhenFull"], "reason": " "}]`)}, "not both"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := Read(workspace(t, tc.edits))
@@ -96,6 +103,70 @@ func TestReadRejectsBadDrafts(t *testing.T) {
 				t.Errorf("err = %v; want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestMistakesKeepExactWordsWithoutChangingLocks(t *testing.T) {
+	ws := workspace(t, nil)
+	p, err := Read(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := p.Hash
+	statements := append(p.Statements[:0:0], p.Statements...)
+	dir := t.TempDir()
+	if err := p.Write(dir, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := os.ReadFile(filepath.Join(dir, ".invariant/ratified.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := []Mistake{
+		{Says: "  Accepting | `Cap`\n\tbefore checking.  ", Bugs: []string{"PutWhenFull"}},
+		{Says: "Skipping the same check on retry.", Bugs: []string{"PutWhenFull"}},
+		{Says: "Losing <a page> in handoff.", Reason: "  No handoff\nexists in this model.  "},
+	}
+	p.Mistakes = rows
+	data, err := json.Marshal(p.Draft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "proposal.json"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p, err = Read(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Hash != hash || !reflect.DeepEqual(p.Statements, statements) || !reflect.DeepEqual(p.Mistakes, rows) {
+		t.Fatal("mistakes changed statement identity or lost literal wording")
+	}
+	if err := p.Write(dir, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, ".invariant/ratified.lock"))
+	if err != nil || !bytes.Equal(got, lock) {
+		t.Fatalf("explanatory metadata changed the lock: %v", err)
+	}
+	// A saved proposal is checked again even if its statements were pinned.
+	p.Mistakes[1].Bugs = []string{"WithinCap"}
+	for _, err := range []error{p.Pin(), p.ValidateReader(), p.Write(t.TempDir(), "", nil)} {
+		if err == nil || !strings.Contains(err.Error(), "mistake 2") || !strings.Contains(err.Error(), "WithinCap") {
+			t.Errorf("bad saved record was not identified: %v", err)
+		}
+	}
+}
+
+func TestPromptKeepsBugGuidanceWithoutListedMistakes(t *testing.T) {
+	for _, existing := range []*Existing{nil, {Paths: []string{"src/buffer.ts"}}} {
+		prompt := Prompt(Request{Title: "A buffer", Body: "Hold at most two items.", Existing: existing}, 3)
+		if !strings.Contains(prompt, "when the issue lists no mistakes, add at least one bug, for the invariant that matters most") {
+			t.Error("no-list drafting lost its known-bug guidance")
+		}
+		if existing != nil && !strings.Contains(prompt, "If it lists no mistakes, add known bugs for the mistakes that matter most, the kind the code's own tests guard against") {
+			t.Error("no-list existing-code drafting lost its guidance")
+		}
 	}
 }
 
