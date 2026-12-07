@@ -142,7 +142,7 @@ func TestBaselineRefusalGuidance982(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			c.req.Repo, c.req.Issue = "o/r", 982
-			if prompt := formalize.Prompt(c.req, 4); !strings.Contains(prompt, "A baseline refusal its view doesn't cause, such as a refused TLC graph, keeps its cause and says that a person has to look") {
+			if prompt := formalize.Prompt(c.req, 4); !strings.Contains(prompt, "A baseline reader refusal its view doesn't cause, such as a refused TLC graph, keeps its cause and says that a person has to look") {
 				t.Errorf("the prompt doesn't say which baseline refusals need a person")
 			}
 			says := func(where, text string) {
