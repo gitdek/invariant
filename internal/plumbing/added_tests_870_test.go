@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -70,9 +71,9 @@ func TestConfiguredGoJudgesWithoutAddedTestFiles870(t *testing.T) {
 		"api/other/code.go":        "package other\n\nfunc Double(n int) int { return n * 2 }\n\nfunc half(n int) int { return n / 2 }\n",
 		"api/other/double_test.go": "package other\n\nimport \"testing\"\n\nfunc TestDouble(t *testing.T) {\n\tif Double(2) != 4 || half(4) != 2 {\n\t\tt.Fatal(\"double is wrong\")\n\t}\n}\n",
 	}
-	other := func(t *testing.T) *repositoryFixture582 {
+	other := func(t *testing.T, files map[string]string, edit func(*repository.Config)) *repositoryFixture582 {
 		t.Helper()
-		f := newRepositoryFixture582(t, cache, []repositoryCase582{repositoryControl582()}, true, existing, nil)
+		f := newRepositoryFixture582(t, cache, []repositoryCase582{repositoryControl582()}, true, files, edit)
 		p := n503Clone(t, f.plan)
 		p.Files = append(p.Files, "api/other/code.go")
 		f.plan = n503Read(t, p, f.sandbox.Repository.Snapshot)
@@ -96,16 +97,31 @@ func TestConfiguredGoJudgesWithoutAddedTestFiles870(t *testing.T) {
 		}
 	}
 	t.Run("an added file switches an existing test off", func(t *testing.T) {
-		f := other(t)
+		f := other(t, existing, nil)
 		write468(t, f.candidate, "api/other/code.go", "package other\n\nfunc Double(n int) int { return n * 3 }\n\nfunc half(n int) int { return n / 2 }\n")
 		write468(t, f.candidate, "api/other/zz_regression_test.go", "package other\n\nimport \"os\"\n\nvar _ = func() bool { os.Exit(0); return true }()\n")
 		failedTest(t, f, "double is wrong")
 	})
 	t.Run("an existing test needs what only an added file declares", func(t *testing.T) {
-		f := other(t)
+		f := other(t, existing, nil)
 		write468(t, f.candidate, "api/other/code.go", "package other\n\nfunc Double(n int) int { return n * 2 }\n")
 		write468(t, f.candidate, "api/other/zz_regression_test.go", "package other\n\nfunc half(n int) int { return n / 2 }\n")
 		failedTest(t, f, "undefined: half")
+	})
+	// The existing tests an added file can switch off are the ones the
+	// part's declared test command runs, so the run without the added
+	// files builds with that command's flags: here a tag only it sets.
+	t.Run("an added file switches off an existing test behind the declared command's tag", func(t *testing.T) {
+		tagged := map[string]string{
+			"api/other/code.go":        existing["api/other/code.go"],
+			"api/other/double_test.go": "//go:build tag870\n\n" + existing["api/other/double_test.go"],
+		}
+		f := other(t, tagged, func(config *repository.Config) {
+			config.Parts[0].Commands["test"] = repository.Command{Argv: []string{"go", "test", "-tags=tag870", "./...", "-count=1", "-timeout=20s"}}
+		})
+		write468(t, f.candidate, "api/other/code.go", "package other\n\nfunc Double(n int) int { return n * 3 }\n\nfunc half(n int) int { return n / 2 }\n")
+		write468(t, f.candidate, "api/other/zz_regression_test.go", "package other\n\nimport \"os\"\n\nvar _ = func() bool { os.Exit(0); return true }()\n")
+		failedTest(t, f, "double is wrong")
 	})
 
 	// The build's own regression tests still run, in the part's declared
@@ -136,6 +152,35 @@ func TestConfiguredGoJudgesWithoutAddedTestFiles870(t *testing.T) {
 			})
 		}
 	})
+}
+
+// The run without the added files builds as the part's own tests do: with
+// the declared test command's build flags when it runs go test directly,
+// and otherwise with test_one's. Neither command has been through Select's
+// validation when no pinned test selected it.
+func TestGoExistingTestFlags870(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		test, one []string
+		want      []string
+	}{
+		{"the declared test command's", []string{"go", "test", "-tags=tag870", "-race", "./...", "-count=1"}, []string{"go", "test", "./...", "-run", "^{test}$", "-tags", "one"}, []string{"-tags=tag870", "-race"}},
+		{"test_one's, when the declared command isn't go test", []string{"make", "test"}, []string{"go", "test", "./...", "-run", "^{test}$", "-tags", "one"}, []string{"-tags", "one"}},
+		{"two dashes", []string{"go", "test", "--tags", "a,b", "--mod=vendor", "./..."}, nil, []string{"--tags", "a,b", "--mod=vendor"}},
+		{"a value flag at the end", []string{"go", "test", "./...", "-p", "2", "-tags"}, nil, []string{"-p", "2"}},
+		{"what follows -args", []string{"go", "test", "./...", "-args", "-tags", "x"}, nil, nil},
+		{"neither runs go test", []string{"make", "test"}, nil, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			part := repository.Part{Commands: map[string]repository.Command{"test": {Argv: c.test}, "test_one": {NotApplicable: "No single test."}}}
+			if c.one != nil {
+				part.Commands["test_one"] = repository.Command{Argv: c.one}
+			}
+			if got := goExistingTestFlags(part); !slices.Equal(got, c.want) {
+				t.Fatalf("want %q, got %q", c.want, got)
+			}
+		})
+	}
 }
 
 // With INVARIANT_CONFIGURED_GO_REAL=1 and the pinned Go image's platform in

@@ -87,20 +87,24 @@ func goExistingTestDirs(src string, part repository.Part, added []string) ([]str
 	return dirs, nil
 }
 
-// goExistingTestFlags is the build policy of the part's captured test_one,
-// which discovery and the pinned tests' binary build with too. A test_one
-// that isn't a direct go test gives none.
+// goExistingTestFlags is the build policy the part's own tests run with:
+// its declared test command's, when that runs go test directly, since the
+// tests an added file could switch off are the ones it runs, and otherwise
+// its captured test_one's, which discovery and the pinned tests' binary
+// build with too.
 func goExistingTestFlags(part repository.Part) []string {
-	command := part.Commands["test_one"]
-	if command.NotApplicable != "" || len(command.Argv) < 2 || command.Argv[0] != "go" || command.Argv[1] != "test" {
-		return nil
+	for _, name := range []string{"test", "test_one"} {
+		command := part.Commands[name]
+		if command.NotApplicable == "" && len(command.Argv) >= 2 && command.Argv[0] == "go" && command.Argv[1] == "test" {
+			return goDiscoveryBuildFlags(command.Argv)
+		}
 	}
-	return goDiscoveryBuildFlags(command.Argv)
+	return nil
 }
 
 // runGoExistingTests runs the tests of the packages the build added Go
-// test files to without those files, with the build flags of the part's
-// captured test_one. It runs before the part's declared test command, so
+// test files to without those files, with the build flags the part's own
+// tests run with. It runs before the part's declared test command, so
 // no test the build added has run in the environment yet, and with no
 // timeout of its own: the part's test budget bounds it. It runs where the
 // pinned tests run on the real Go runtime, in an environment that runs Go
