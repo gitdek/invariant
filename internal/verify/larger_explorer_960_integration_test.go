@@ -16,9 +16,10 @@ import (
 // explorer, renamed, gets the check one size larger, and a check the gate
 // can't make, in the package or in the sandbox's copy, is a row that leaves
 // the gate's verdict as it was. How the check finds an explorer and its
-// bounds, what each layout of the explorer reaches one size larger, and why
-// the gate can't make one larger are pinned without Docker, in
-// larger_explorer_960_test.go and goexplorer_960_test.go (#960).
+// bounds, what the sandbox's copy holds one size larger, what each layout of
+// the explorer reaches there, and why the gate can't make one larger are
+// pinned without Docker, in larger_explorer_960_test.go and
+// goexplorer_960_test.go (#960).
 
 // logBufferWith is a copy of the log buffer whose explorer is files, in
 // place of explore.go.

@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -296,6 +297,97 @@ func TestTheSandboxsCopyRefusesWhatGitLeavesOut960(t *testing.T) {
 	const want = "in the sandbox's copy, the explorer can't be made one size larger: the explorer's files declare no constant or variable named MaxLines"
 	if !errors.As(err, &refused) || refused.reason != want {
 		t.Fatalf("exploreLarger = %v; want the refusal %q", err, want)
+	}
+}
+
+// The sandbox explores its copy of the package with every file goLarger
+// rewrote in place of the package's own, and the rest as they are, however
+// the explorer's files are laid out: both files of a split explorer are one
+// size larger there. A docker first on PATH stands in for the sandbox. It
+// keeps the package it's handed and reports a count, so this needs no
+// Docker (#960).
+func TestTheSandboxsCopyHoldsTheExplorerMadeLarger960(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake docker is a shell script")
+	}
+	bin := t.TempDir()
+	const docker = `#!/bin/sh
+[ "$1" = run ] || exit 0
+prev=
+for a in "$@"; do
+	case $prev in
+	-v) case $a in *:/src) src=${a%:/src} ;; esac ;;
+	-e) case $a in PKG=*) pkg=${a#PKG=} ;; esac ;;
+	esac
+	prev=$a
+done
+cp -R "$src/$pkg/." "$INVARIANT_960_KEPT" || exit 1
+echo "invariant-agreement states=1 depth=0"
+echo "@@invariant agree=0"
+`
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(docker), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	src := logBufferExplorer(t)
+	split, _, values, grouped := logBufferVariants(t)
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		grown int // the files goLarger rewrites
+	}{
+		{"explore.go", map[string]string{"explore.go": src}, 1},
+		{"renamed", map[string]string{"environment.go": src}, 1},
+		{"split across files, each holding some of its bounds", split, 2},
+		{"function values", map[string]string{"environment.go": values}, 1},
+		{"grouped function values", map[string]string{"environment.go": grouped}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pkg := logBufferPackage(t, tc.files)
+			root := filepath.Dir(pkg)
+			if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/logbuffer\n\ngo 1.27\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			rewritten, reason := goLarger(pkg, logBufferLarger)
+			if reason != "" || len(rewritten) != tc.grown {
+				t.Fatalf("goLarger rewrites %d files, %q; want %d", len(rewritten), reason, tc.grown)
+			}
+			read := func(dir string) map[string]string {
+				t.Helper()
+				entries, err := os.ReadDir(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				files := map[string]string{}
+				for _, e := range entries {
+					b, err := os.ReadFile(filepath.Join(dir, e.Name()))
+					if err != nil {
+						t.Fatal(err)
+					}
+					files[e.Name()] = string(b)
+				}
+				return files
+			}
+			want := read(pkg)
+			for name, b := range rewritten {
+				want[name] = string(b)
+			}
+			kept := t.TempDir()
+			t.Setenv("INVARIANT_960_KEPT", kept)
+			e, err := Go{GoImage: "fixture-go"}.exploreLarger(context.Background(), root, pkg, logBufferLarger)
+			if err != nil || !e.OK || e.States != 1 {
+				t.Fatalf("exploreLarger = %+v, %v; want the count the sandbox reported", e, err)
+			}
+			got := read(kept)
+			for name, text := range want {
+				if got[name] != text {
+					t.Errorf("in the sandbox's copy, %s isn't the package's one size larger:\n%s", name, got[name])
+				}
+			}
+			if len(got) != len(want) {
+				t.Errorf("the sandbox's copy holds %d files; want the package's %d", len(got), len(want))
+			}
+		})
 	}
 }
 
