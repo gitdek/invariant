@@ -49,6 +49,13 @@ func (e comparisonEvidence) checked() (string, string, string) {
 	var err error
 	if p.Reader.Comparison != nil {
 		if why := comparisonUnavailable(p.Reader.Comparison); why != "" {
+			if c := p.Reader.Comparison; c.Baseline.Display.Drawable() || c.Candidate.Display.Drawable() {
+				svg, err := c.SVG()
+				if err != nil {
+					return "reader_render", err.Error(), ""
+				}
+				return "too_large", why, svg
+			}
 			if proposalBugPanels(p) != "" {
 				svg, err := p.Reader.Comparison.BugPathsSVG()
 				if err != nil {
@@ -59,6 +66,12 @@ func (e comparisonEvidence) checked() (string, string, string) {
 			return "too_large", why, ""
 		}
 		svg, err = p.Reader.Comparison.SVG()
+	} else if d := p.Reader.Display; d != nil {
+		svg, err := d.SVG()
+		if err != nil {
+			return "reader_render", err.Error(), ""
+		}
+		return d.Mode, readerDisplayMessage(d, p.Reader.Limitation), svg
 	} else if l := p.Reader.Limitation; l != nil {
 		svg, err := l.SVG()
 		if err != nil {
@@ -115,7 +128,7 @@ func makeComparison(e comparisonEvidence) readerPage {
 	evidence := readerJSONHash(e)
 	details := proposalDetails(e)
 	var bugPanels template.HTML
-	if svg != "" {
+	if svg != "" && !proposalScopedDisplay(e.Proposal) {
 		bugPanels = proposalBugPanels(e.Proposal)
 	}
 	identityTemplate := comparisonHTML
@@ -150,7 +163,7 @@ func makeComparison(e comparisonEvidence) readerPage {
 		View         evidenceView
 		BugPanels    template.HTML
 	}{e, p, posters, details, view, bugPanels})
-	return boundedBugPage(readerPage{repo: e.Repo, presentation: p, posters: posters, html: b.Bytes(), svg: []byte(svg), poster: []byte(poster), still: []byte(still)}, proposalHasBugPaths(e.Proposal))
+	return boundedBugPage(readerPage{repo: e.Repo, presentation: p, posters: posters, html: b.Bytes(), svg: []byte(svg), poster: []byte(poster), still: []byte(still)}, proposalHasBugPaths(e.Proposal) || proposalScopedDisplay(e.Proposal))
 }
 
 func (s *Server) comparisonFile(key string) string {

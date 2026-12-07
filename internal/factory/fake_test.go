@@ -230,6 +230,9 @@ func (g *fakeGitHub) RemoveLabel(_ context.Context, n int, label string) error {
 }
 
 func (g *fakeGitHub) CreatePullRequest(_ context.Context, pr github.NewPullRequest) (github.PullRequest, error) {
+	if err := checkPullRequestBody(pr.Body); err != nil {
+		return github.PullRequest{}, err
+	}
 	if g.failPRs > 0 {
 		g.failPRs--
 		return github.PullRequest{}, errors.New("GitHub is having a bad day")
@@ -244,6 +247,9 @@ func (g *fakeGitHub) CreatePullRequest(_ context.Context, pr github.NewPullReque
 }
 
 func (g *fakeGitHub) DescribePullRequest(_ context.Context, n int, body string) (github.PullRequest, error) {
+	if err := checkPullRequestBody(body); err != nil {
+		return github.PullRequest{}, err
+	}
 	pr, ok := g.prs[n]
 	if !ok {
 		return github.PullRequest{}, fmt.Errorf("no pull request #%d", n)

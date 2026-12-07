@@ -28,6 +28,7 @@ func NewCheckSession(c CheckContext) *CheckSession {
 	c.Baseline = detachedSnapshot(c.Baseline)
 	if c.Baseline != nil {
 		c.Baseline.Chart, c.Baseline.Limitation = nil, nil
+		c.Baseline.Display = nil
 	}
 	c.Choices = maps.Clone(c.Choices)
 	c.Revisions = slices.Clone(c.Revisions)
@@ -68,6 +69,7 @@ func baselineKey(s *statechart.ComparisonSnapshot, tc toolchain.Toolchain) ([sha
 	}
 	source := *s
 	source.Chart, source.Limitation = nil, nil
+	source.Display = nil
 	b, err := json.Marshal(struct {
 		Source                        statechart.ComparisonSnapshot
 		Image, Jar, JarSHA, Release   string

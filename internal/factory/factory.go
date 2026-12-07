@@ -3080,9 +3080,13 @@ func (f *Factory) publish(ctx context.Context, t Thread, ratified Post, result s
 		if err := f.recovers(ctx, n, "open a pull request", f.canOpenPullRequest(building(RunDone, true, false), ready)); err != nil {
 			return err
 		}
+		body := pullRequestBodyWithEvidence(t, next, res, m.Proposal, sc.Trusted, result)
+		if err := checkPullRequestBody(body); err != nil {
+			return err
+		}
 		if pr, err = f.GitHub.CreatePullRequest(ctx, github.NewPullRequest{
 			Title: t.Issue.Title, Head: m.Branch, Base: f.Base, Draft: !ready,
-			Body: pullRequestBody(t, next, res, m.Proposal, sc.Trusted),
+			Body: body,
 		}); err != nil {
 			return f.effect(ctx, n, "create the pull request", err, nil)
 		}

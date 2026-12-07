@@ -40,6 +40,9 @@ func readerHasBugPaths(r *formalize.Reader) bool {
 	if r == nil {
 		return false
 	}
+	if r.Display != nil && len(r.Display.BugPaths) > 0 {
+		return true
+	}
 	if len(r.Chart.BugPaths()) > 0 || r.Limitation != nil && len(r.Limitation.BugPaths) > 0 {
 		return true
 	}
@@ -78,6 +81,14 @@ func readerCommentWithEvidence(p *formalize.Proposal, evidence string) string {
 	var b strings.Builder
 	b.WriteString("\n**Reader chart**\n\n")
 	b.WriteString(statechart.BoundsMarkdown(p.Bounds))
+	if d := p.Reader.Display; d != nil {
+		if evidence != "" {
+			b.WriteString(d.CompactMarkdown())
+		} else {
+			b.WriteString(d.Markdown())
+		}
+		return b.String()
+	}
 	if l := p.Reader.Limitation; l != nil {
 		if l.Kind != "" {
 			b.WriteString(l.Description() + "\n")

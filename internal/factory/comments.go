@@ -3,10 +3,12 @@ package factory
 import (
 	"errors"
 	"fmt"
+	"html"
 	"regexp"
 	"slices"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/gitdek/invariant/internal/formalize"
 	"github.com/gitdek/invariant/internal/github"
@@ -670,8 +672,11 @@ func prComment(pr github.PullRequest, res *synth.Result, trusted []string, m Mar
 // because the loop guard stopped its first run (D-0125), and quotes that
 // run's error.
 func fellBack(fb *synth.Fallback) string {
-	return fmt.Sprintf("The loop guard stopped the agent's first run, so the build ran it once more, at `%s` effort (D-0125). The first run's error:\n\n%s",
-		fb.Effort, quote(fb.Why, 20))
+	return fallbackFact(fb) + " The first run's error:\n\n" + quote(fb.Why, 20)
+}
+
+func fallbackFact(fb *synth.Fallback) string {
+	return fmt.Sprintf("The loop guard stopped the agent's first run, so the build ran it once more, at `%s` effort (D-0125).", fb.Effort)
 }
 
 func buildFailedComment(pr *github.PullRequest, res *synth.Result, runErr error, m Marker, closing ...string) string {
@@ -934,12 +939,16 @@ func closedComment(pr github.PullRequest, m Marker) string {
 // build's post: its project, the ratified proposal's hash, and the agent
 // that built it. trusted is what it changes in the trusted base.
 func pullRequestBody(t Thread, m Marker, res *synth.Result, proposal *formalize.Proposal, trusted []string) string {
-	var b strings.Builder
+	return pullRequestBodyWithEvidence(t, m, res, proposal, trusted, "")
+}
+
+func pullRequestBodyWithEvidence(t Thread, m Marker, res *synth.Result, proposal *formalize.Proposal, trusted []string, evidence string) string {
+	var b pullRequestParts
 	fmt.Fprintf(&b, "Closes #%d.\n\n", t.Issue.Number)
 	fmt.Fprintf(&b, "◉ Written by Invariant for #%d, against the statements ratified there.\n\n", t.Issue.Number)
 	if reviewHeld(res) {
 		b.WriteString("This build stays a draft for a person because its review reported a problem or could not finish.\n")
-		b.WriteString(driverReviewBody(res.Review))
+		b.review(res.Review)
 		b.WriteString("\n")
 	}
 	fmt.Fprintf(&b, "- **Project:** `%s`\n- **Ratified proposal:** `%s`\n", m.Project, short(m.Hash))
@@ -966,16 +975,159 @@ func pullRequestBody(t Thread, m Marker, res *synth.Result, proposal *formalize.
 			fmt.Fprintf(&b, "- **Discarded:** the agent edited protected files (%s), and its edits were thrown away\n", strings.Join(res.Tampered, ", "))
 		}
 		if res.Fallback != nil {
-			b.WriteString("\n" + fellBack(res.Fallback) + "\n")
+			b.fallback(res.Fallback)
 		}
 	}
 	if res != nil && res.Final != nil {
-		b.WriteString("\n" + receipt.Markdown(res.Final))
+		b.detail("Receipt", "\n"+receipt.Markdown(res.Final), "")
 	}
 	if res != nil && res.Review != nil && !reviewHeld(res) {
-		b.WriteString(driverReviewBody(res.Review))
+		b.review(res.Review)
 	}
-	return b.String()
+	return b.body(evidence)
+}
+
+// Pull request bodies share one budget, measured after rendering and escaping.
+// Facts stay in the builder; only explicitly marked detail can be shortened.
+const maxPullRequestBody = 65535
+
+type pullRequestDetail struct {
+	name       string
+	start, end int
+	plain      string
+	short      string
+}
+
+type pullRequestParts struct {
+	strings.Builder
+	details []pullRequestDetail
+}
+
+func (b *pullRequestParts) detail(name, text, plain string) {
+	start := b.Len()
+	b.WriteString(text)
+	b.details = append(b.details, pullRequestDetail{name: name, start: start, end: b.Len(), plain: plain})
+}
+
+func (b *pullRequestParts) fallback(fb *synth.Fallback) {
+	b.WriteString("\n" + fallbackFact(fb) + " The first run's error:\n\n")
+	text := quote(fb.Why, 20)
+	b.detail("Fallback diagnostic", text, text)
+	b.WriteString("\n")
+}
+
+func (b *pullRequestParts) review(review *synth.Review) {
+	b.WriteString(driverReviewHeading(review))
+	text := quote(clip(reviewText(review), reviewLimit), 400)
+	b.detail("Review", text, text)
+	b.WriteString("\n")
+}
+
+// A receipt or check table is left whole to the saved evidence instead of
+// cutting through its Markdown. Prose can keep a literal excerpt. Largest
+// sections give up space first, so a long receipt need not crowd out review.
+func (b *pullRequestParts) body(evidence string) string {
+	full := b.String()
+	if utf8.RuneCountInString(full) <= maxPullRequestBody {
+		return full
+	}
+	footer := "\n\nThe complete report, review and check summary are in this build's saved `result.json`"
+	if evidence != "" {
+		footer += " at commit " + planCode(evidence)
+	}
+	footer += "."
+	for _, d := range b.details {
+		if d.name == "Receipt" {
+			footer += " The whole receipt is in the build run's `gate/receipt.md`."
+			break
+		}
+	}
+	footer += "\n"
+	compose := func() string {
+		var out strings.Builder
+		at := 0
+		for _, d := range b.details {
+			out.WriteString(full[at:d.start])
+			if d.short == "" {
+				out.WriteString(full[d.start:d.end])
+			} else {
+				out.WriteString(d.short)
+			}
+			at = d.end
+		}
+		out.WriteString(full[at:])
+		out.WriteString(footer)
+		return out.String()
+	}
+	out := full + footer
+	for utf8.RuneCountInString(out) > maxPullRequestBody {
+		which, saving := -1, 0
+		for i, d := range b.details {
+			if d.short != "" {
+				continue
+			}
+			n := utf8.RuneCountInString(full[d.start:d.end]) - utf8.RuneCountInString(pullRequestOmission(d.name))
+			if n > saving {
+				which, saving = i, n
+			}
+		}
+		if which < 0 {
+			return out // Publication refuses facts and notices that cannot fit.
+		}
+		b.details[which].short = pullRequestOmission(b.details[which].name)
+		out = compose()
+	}
+	for i := range b.details {
+		d := &b.details[i]
+		if d.short == "" || d.plain == "" {
+			continue
+		}
+		room := maxPullRequestBody - utf8.RuneCountInString(out)
+		// Bound the input before escaping, then find a prefix whose rendered
+		// characters fit. Never split a rune, entity or HTML wrapper.
+		text := []rune(runePrefix(d.plain, room))
+		lo, hi := 0, len(text)
+		excerpt := func(n int) string {
+			return "<pre>" + html.EscapeString(string(text[:n])) + "</pre>\n\n"
+		}
+		for lo < hi {
+			mid := (lo + hi + 1) / 2
+			if utf8.RuneCountInString(excerpt(mid)) <= room {
+				lo = mid
+			} else {
+				hi = mid - 1
+			}
+		}
+		if lo > 0 {
+			d.short += excerpt(lo)
+			out = compose()
+		}
+	}
+	return out
+}
+
+func pullRequestOmission(section string) string {
+	return "\n\n_" + section + " detail shortened for GitHub's length limit; complete evidence is located below._\n\n"
+}
+
+func runePrefix(text string, n int) string {
+	for at := range text {
+		if n == 0 {
+			return text[:at]
+		}
+		n--
+	}
+	return text
+}
+
+func checkPullRequestBody(body string) error {
+	if !utf8.ValidString(body) {
+		return errors.New("pull request body is not valid UTF-8")
+	}
+	if n := utf8.RuneCountInString(body); n > maxPullRequestBody {
+		return fmt.Errorf("pull request's indispensable facts and shortening notices need %d characters, beyond GitHub's limit of %d", n, maxPullRequestBody)
+	}
+	return nil
 }
 
 func reviewText(review *synth.Review) string {
@@ -986,13 +1138,16 @@ func reviewText(review *synth.Review) string {
 }
 
 func driverReviewBody(review *synth.Review) string {
+	return driverReviewHeading(review) + quote(clip(reviewText(review), reviewLimit), 400) + "\n"
+}
+
+func driverReviewHeading(review *synth.Review) string {
 	of := review.Of
 	if of == "" {
 		of = "driver"
 	}
 	return fmt.Sprintf("\n### A second agent's review of the %s\n\n", of) +
-		fmt.Sprintf("An agent with fresh context was asked to read the %s and change nothing. This is its opinion, not evidence, and the receipt doesn't count it (D-0082, #933).\n\n", of) +
-		quote(clip(reviewText(review), reviewLimit), 400) + "\n"
+		fmt.Sprintf("An agent with fresh context was asked to read the %s and change nothing. This is its opinion, not evidence, and the receipt doesn't count it (D-0082, #933).\n\n", of)
 }
 
 // agentsLine names a pull request's coding agents (D-0087, D-0108): the one
@@ -1041,6 +1196,9 @@ func clip(text string, n int) string {
 	cut := strings.LastIndex(text[:n], "\n")
 	if cut < 0 {
 		cut = n
+		for cut > 0 && !utf8.RuneStart(text[cut]) {
+			cut--
+		}
 	}
 	return text[:cut] + "\n\n(It goes on; the rest is in the build's log.)"
 }

@@ -245,7 +245,7 @@ func validateSVGText(v reflect.Value) error {
 	case reflect.Struct:
 		for i := range v.NumField() {
 			field := v.Field(i)
-			if v.Type() == reflect.TypeFor[BugCheck]() && v.Type().Field(i).Name == "Trace" {
+			if (v.Type() == reflect.TypeFor[BugCheck]() || v.Type() == reflect.TypeFor[ReachabilityPath]()) && v.Type().Field(i).Name == "Trace" {
 				if field.IsNil() {
 					continue
 				}
@@ -457,6 +457,16 @@ func (c *Comparison) svg() (string, error) {
 		return report, nil
 	}
 	for i, s := range []ComparisonSnapshot{c.Candidate, c.Baseline} {
+		if s.Display != nil {
+			svg, err := s.Display.SVG()
+			if err != nil {
+				return "", err
+			}
+			if svg != "" {
+				parts = append(parts, svg)
+			}
+			continue
+		}
 		if s.Chart == nil {
 			if s.Limitation != nil && len(s.Limitation.BugPaths) > 0 {
 				svg, err := s.Limitation.SVG()

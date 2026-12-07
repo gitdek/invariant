@@ -48,6 +48,13 @@ func (e previewEvidence) checked() (status, message, svg string) {
 	if err := v.Receipt.ValidateReaderBugs(project.Lock{Bounds: v.Model.Bounds, Statements: v.Model.Statements}, []byte(v.Model.View)); err != nil {
 		return "invalid_preview", err.Error(), ""
 	}
+	if d := v.Model.Reader.Display; d != nil {
+		svg, err := v.Receipt.Reader.SVG()
+		if err != nil {
+			return "reader_render", err.Error(), ""
+		}
+		return d.Mode, v.Receipt.Reader.Preview.Description() + " " + readerDisplayMessage(d, v.Model.Reader.Limitation), svg
+	}
 	if l := v.Model.Reader.Limitation; l != nil {
 		svg, err := l.SVG()
 		if err != nil {
@@ -104,10 +111,15 @@ func makePreview(e previewEvidence) readerPage {
 	evidence := readerJSONHash(e)
 	details := readerDetails{Record: readerRecord(e.Option.Preview)}
 	var bugPanels template.HTML
-	if svg != "" {
+	if svg != "" && !proposalScopedDisplay(e.Option.Preview.Model) {
 		bugPanels = proposalBugPanels(e.Option.Preview.Model)
 	}
 	identityTemplate := previewHTML
+	renderTemplate := previewTemplate
+	if status == "smaller_bound" || status == "paths_only" {
+		identityTemplate = strings.Replace(identityTemplate, `{{if or (eq $.Presentation.Status "chart") (eq $.Presentation.Status "too_large")}}Checked bounds{{else}}Candidate bounds (unvalidated){{end}}`, "Original checked bounds", 1)
+		renderTemplate = template.Must(template.New("preview-display").Funcs(evidenceFuncs).Parse(identityTemplate))
+	}
 	if bugPanels == "" {
 		identityTemplate = strings.Replace(identityTemplate, "{{.BugPanels}}", "", 1)
 	}
@@ -130,7 +142,7 @@ func makePreview(e previewEvidence) readerPage {
 		posters = &PosterLinks{Animated: base + ".poster.svg", Still: base + ".still.svg"}
 	}
 	var b bytes.Buffer
-	_ = previewTemplate.Execute(&b, struct {
+	_ = renderTemplate.Execute(&b, struct {
 		Evidence     previewEvidence
 		Presentation ReaderPresentation
 		Posters      *PosterLinks
@@ -138,7 +150,11 @@ func makePreview(e previewEvidence) readerPage {
 		View         evidenceView
 		BugPanels    template.HTML
 	}{e, p, posters, details, view, bugPanels})
-	return boundedBugPage(readerPage{repo: e.Repo, presentation: p, posters: posters, html: b.Bytes(), svg: []byte(svg), poster: []byte(poster), still: []byte(still)}, bugPanels != "")
+	var model *formalize.Proposal
+	if e.Option.Preview != nil {
+		model = e.Option.Preview.Model
+	}
+	return boundedBugPage(readerPage{repo: e.Repo, presentation: p, posters: posters, html: b.Bytes(), svg: []byte(svg), poster: []byte(poster), still: []byte(still)}, proposalHasBugPaths(model) || proposalScopedDisplay(model))
 }
 
 func (s *Server) previewFile(key string) string {

@@ -241,36 +241,47 @@ func trustedComment(pr github.PullRequest, trusted []string, m Marker) string {
 }
 
 // summaryLimit keeps the factory's own run from crowding a plan's pull
-// request, whose body GitHub caps at 65,536 characters: a run that fails
+// request, whose body shares GitHub's character limit: a run that fails
 // across a large package names every test that didn't pass (#408).
 const summaryLimit = 6000
 
 // The summary is retained in build.json, unlike Final. Use it for both fresh
 // and recovered posts so inapplicable phases and native results survive.
 func configuredBuildChecks(res *plumbing.BuildResult, plan *plumbing.Plan) string {
-	var b strings.Builder
+	var b pullRequestParts
+	writeConfiguredBuildChecks(&b, res, plan)
+	return b.String()
+}
+
+func writeConfiguredBuildChecks(b *pullRequestParts, res *plumbing.BuildResult, plan *plumbing.Plan) {
 	b.WriteString("\n\nNew regression tests are limited to touched Go packages and captured Python/TypeScript part conventions, intersected with suite targets and supported literal discovery. Existing unnamed tests, acceptance sources and discovery policy stay protected; candidate policy cannot expand the allowance.\n")
 	b.WriteString("\n**Configured check results** (including inapplicable phases):\n\n")
 	summary := res.Summary
 	if summary == "" {
 		summary = res.Final.Summary()
 	}
-	b.WriteString("<pre>" + receipt.EscapeText(clip(summary, summaryLimit)) + "</pre>")
-	b.WriteString("\n\n| Test | Part | Framework | File | Selector | Shows |\n| :-- | :-- | :-- | :-- | :-- | :-- |\n")
+	summary = clip(summary, summaryLimit)
+	b.detail("Run summary", "<pre>"+receipt.EscapeText(summary)+"</pre>", summary)
+	var table strings.Builder
+	table.WriteString("\n\n| Test | Part | Framework | File | Selector | Shows |\n| :-- | :-- | :-- | :-- | :-- | :-- |\n")
 	for _, test := range plan.Tests {
-		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s |\n", planCode(test.Name), planCode(test.Part), planCode(test.Framework), planCode(test.File), planCode(test.Selector), planCode(test.Says))
+		fmt.Fprintf(&table, "| %s | %s | %s | %s | %s | %s |\n", planCode(test.Name), planCode(test.Part), planCode(test.Framework), planCode(test.File), planCode(test.Selector), planCode(test.Says))
 	}
+	b.detail("Configured checks", table.String(), "")
 	if plan.Execution != nil {
-		fmt.Fprintf(&b, "\nCaptured execution: %s. Base provenance: %s.\n", receipt.EscapeText(plan.Execution.Digest), receipt.EscapeText(plan.Execution.Base))
+		fmt.Fprintf(b, "\nCaptured execution: %s. Base provenance: %s.\n", receipt.EscapeText(plan.Execution.Digest), receipt.EscapeText(plan.Execution.Base))
 	}
-	return b.String()
 }
 
 // planPullRequestBody is a plan's pull request: the plan, how the build
 // went, and the second agent's review. m is the marker of the build's post,
 // as for a project's.
 func planPullRequestBody(t Thread, m Marker, res *plumbing.BuildResult, trusted []string) string {
-	var b strings.Builder
+	return planPullRequestBodyWithEvidence(t, m, res, trusted, "")
+}
+
+func planPullRequestBodyWithEvidence(t Thread, m Marker, res *plumbing.BuildResult, trusted []string, evidence string) string {
+	var b pullRequestParts
 	fmt.Fprintf(&b, "Closes #%d.\n\n", t.Issue.Number)
 	fmt.Fprintf(&b, "◉ Built by Invariant for #%d, to the plan ratified there. It's plumbing: tested, not proved (D-0105).\n\n", t.Issue.Number)
 	if m.Replaces != 0 {
@@ -289,17 +300,22 @@ func planPullRequestBody(t Thread, m Marker, res *plumbing.BuildResult, trusted 
 		fmt.Fprintf(&b, "- **Trusted base:** it changes %s, so a person merges it\n", codeList(trusted))
 	}
 	if res.Fallback != nil {
-		b.WriteString("\n" + fellBack(res.Fallback) + "\n")
+		b.fallback(res.Fallback)
 	}
 	if m.Proposal != nil && m.Proposal.Plan != nil && m.Proposal.Plan.Native() {
-		b.WriteString(configuredBuildChecks(res, m.Proposal.Plan))
+		writeConfiguredBuildChecks(&b, res, m.Proposal.Plan)
 	} else {
-		fmt.Fprintf(&b, "\n**The factory's own run:** %s", clip(res.Summary, summaryLimit))
+		b.WriteString("\n**The factory's own run:** ")
+		summary := clip(res.Summary, summaryLimit)
+		b.detail("Run summary", summary, summary)
 	}
 	if res.Review != "" {
-		b.WriteString("\n**The review,** by a second agent that can only read. It's an opinion, not evidence:\n\n" + quote(clip(res.Review, accountLimit), 200) + "\n")
+		b.WriteString("\n**The review,** by a second agent that can only read. It's an opinion, not evidence:\n\n")
+		review := quote(clip(res.Review, accountLimit), 200)
+		b.detail("Review", review, review)
+		b.WriteString("\n")
 	}
-	return b.String()
+	return b.body(evidence)
 }
 
 // codeList is paths as code, joined.
