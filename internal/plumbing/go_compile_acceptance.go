@@ -75,6 +75,10 @@ func collectGoCompilation(ctx context.Context, part repository.Part, in Reposito
 	if err != nil {
 		return refuse("cannot stage compiler analysis helper", err)
 	}
+	standing, err := env.Stage(ctx, private+"/standing.go", []byte(goStandingTests))
+	if err != nil {
+		return refuse("cannot stage compiler analysis helper", err)
+	}
 	input, err := env.Stage(ctx, private+"/request.json", data)
 	if err != nil {
 		return refuse("cannot stage compiler analysis request", err)
@@ -83,7 +87,7 @@ func collectGoCompilation(ctx context.Context, part repository.Part, in Reposito
 	if err != nil {
 		return refuse("cannot stage compiler analysis binary", err)
 	}
-	diagnostics, err = env.Run(ctx, []string{"go", "build", "-o", binary, helper})
+	diagnostics, err = env.Run(ctx, []string{"go", "build", "-o", binary, helper, standing})
 	if err := errors.Join(err, ctx.Err()); err != nil {
 		return refuse("cannot compile compiler analysis helper", err)
 	}
