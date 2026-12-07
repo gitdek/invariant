@@ -15,7 +15,7 @@ import (
 // primed to another value: the conjunct is false, as TLA+ says, so that
 // branch adds no step and TLC's counts still match the dump. Graph completion
 // refused that complete graph, the comparison baseline of #975's amendment
-// draft (#982).
+// draft (#982, D-0530).
 func unchangedWarning982(class int, variable string) string {
 	return fmt.Sprintf("@!@!@STARTMSG 2143:%d @!@!@\n"+
 		"The variable %s was changed while it is specified as UNCHANGED at\n"+

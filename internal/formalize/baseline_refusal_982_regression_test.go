@@ -99,8 +99,9 @@ func baseline982Docker(args []string) int {
 
 // A baseline reader refusal its view doesn't cause, here a refused TLC graph,
 // keeps its cause and says a person has to look: no view or revision can
-// change a captured baseline's graph (D-0362). The view's own refusals keep
-// their guidance: a missing or invalid legacy view, and a fixed view (D-0384).
+// change a captured baseline's graph (D-0362, D-0531). The view's own
+// refusals keep their guidance: a missing or invalid legacy view, and a fixed
+// view (D-0384).
 func TestBaselineRefusalGuidance982(t *testing.T) {
 	// The revision's baseline is a marked draft, checked before the double
 	// warns, so its reader validates.

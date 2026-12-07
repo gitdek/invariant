@@ -391,9 +391,9 @@ func graphCompletion(out string, g *Graph) (Result, error) {
 			return bad()
 		}
 		code, err := strconv.Atoi(head[1])
-		// TLC's one admitted warning: the UNCHANGED conjunct it names is
-		// false, as TLA+ says, so its branch adds no step, and the counts
-		// below still reconcile every step TLC generated with the dump.
+		// TLC's one admitted warning (D-0530): the UNCHANGED conjunct it
+		// names is false, as TLA+ says, so its branch adds no step, and the
+		// counts below still reconcile every step TLC generated with the dump.
 		warning := code == codeUnchangedChanged && head[2] == "3"
 		if err != nil || head[2] != "0" && !warning || stage == 6 {
 			return bad()

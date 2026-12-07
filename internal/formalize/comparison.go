@@ -191,8 +191,8 @@ func (e *baselineReaderRefusal) Error() string {
 
 // viewRefusals are the reader refusals a baseline's view causes: a missing or
 // invalid view, a rule that can't be evaluated, a state or step no rule maps,
-// and hiding that disconnects or splits the chart. Only these get the view's
-// repair (D-0384).
+// and hiding that disconnects the chart, empties a state or splits an arrow.
+// Only these get the view's repair (D-0384, D-0531).
 var viewRefusals = map[string]bool{
 	"missing_view": true, "invalid_view": true, "evaluation": true, "unmapped_state": true,
 	"unmapped_step": true, "unreachable_chart": true, "partial_arrow": true, "empty_outgoing": true,
@@ -200,8 +200,9 @@ var viewRefusals = map[string]bool{
 
 // guidance says how to go on after a baseline reader refusal. Any other
 // refusal, such as a refused TLC graph or a failed invariant replay, keeps its
-// cause and asks for a person: a revision checks the same captured baseline
-// again (D-0362), so revising the draft can't change the outcome (#982).
+// cause and asks for a person, because a revision checks the same captured
+// baseline again (D-0362). A render failure is one of these, though a view
+// label SVG can't represent could cause it.
 func (e *baselineReaderRefusal) guidance(c CheckContext) string {
 	if viewRefusals[e.diagnostic.Code] {
 		return c.baselineViewRepair()
