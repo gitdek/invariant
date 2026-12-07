@@ -149,7 +149,7 @@ func sources(dir string) (verified, skipped []string, err error) {
 		if err != nil {
 			return nil, nil, err
 		}
-		if hasHeader(string(b)) {
+		if HasHeader(string(b)) {
 			verified = append(verified, n)
 		} else {
 			skipped = append(skipped, n)
@@ -161,7 +161,9 @@ func sources(dir string) (verified, skipped []string, err error) {
 	return verified, skipped, nil
 }
 
-func hasHeader(src string) bool {
+// HasHeader says whether a Go file's source carries Header on a line of its
+// own, marking it for Gobra.
+func HasHeader(src string) bool {
 	for _, line := range strings.Split(src, "\n") {
 		if strings.TrimSpace(line) == Header {
 			return true

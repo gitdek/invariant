@@ -79,7 +79,8 @@ type Report struct {
 	Components  *ComponentEvidence       `json:"components,omitempty"`
 	Application *PythonApplicationReport `json:"application,omitempty"`
 	// Larger is agreement again, one size past the bounds, for code whose
-	// explorer names its bounds (D-0068).
+	// explorer names its bounds (D-0068). For a Go project whose explorer
+	// can't be made larger, it claims nothing and says why (#960).
 	Larger *Larger `json:"larger,omitempty"`
 	// Existing is the code an existing-code project checked, as it was
 	// (D-0054). The fingerprint covers it, so a receipt names that code.
@@ -653,7 +654,13 @@ func gateSelected(ctx context.Context, dir, outDir string, tc toolchain.Toolchai
 		larger, sizes = largerBounds(p.Lock.Bounds)
 		switch l := lang.(type) {
 		case Go:
-			if explorer, err := os.ReadFile(filepath.Join(p.CodeDir(), explorerFile)); err == nil && declaresBounds(explorer, sizes) {
+			// The explorer and its bounds are found by what the package
+			// declares, whatever its files are named. Where the gate can't
+			// make them one size larger, it claims nothing there, and the
+			// receipt says why (#960).
+			if _, reason := goLarger(p.CodeDir(), sizes); reason != "" {
+				largerError = reason
+			} else {
 				exploreLarger = func() (Exploration, error) { return l.exploreLarger(ctx, p.Dir, p.CodeDir(), sizes) }
 			}
 		case TypeScript:

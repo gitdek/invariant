@@ -1,0 +1,212 @@
+package verify
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+// The check one size larger finds a Go explorer by what its package
+// declares, and each bound's constant wherever the package declares it, and
+// writes each one size larger where it's written. explore.go comes out as it
+// did before, and so does the same file under another name (#960).
+func TestGoLargerFindsTheExplorerAndItsBounds960(t *testing.T) {
+	src := logBufferExplorer(t)
+	larger := string(largerExplorer([]byte(src), logBufferLarger))
+	split, values, grouped := logBufferVariants(t)
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		edit  func(t *testing.T, dir string)
+		want  map[string]string
+	}{
+		{name: "explore.go", files: map[string]string{"explore.go": src}, want: map[string]string{"explore.go": larger}},
+		{name: "renamed", files: map[string]string{"environment.go": src}, want: map[string]string{"environment.go": larger}},
+		{name: "split across files, its bounds apart", files: split, want: map[string]string{
+			"bounds.go": "package logbuffer\n\n// The bounds TLC checks within, but MaxLines.\nconst (\n\tProducers = 3\n\tCapacity  = 3\n)\n",
+			"lines.go":  "package logbuffer\n\nconst MaxLines = 3\n",
+		}},
+		{name: "function values", files: map[string]string{"environment.go": values}, want: map[string]string{"environment.go": string(largerExplorer([]byte(values), logBufferLarger))}},
+		{name: "grouped function values", files: map[string]string{"environment.go": grouped}, want: map[string]string{"environment.go": string(largerExplorer([]byte(grouped), logBufferLarger))}},
+		{
+			name:  "typed, and several to a line",
+			files: map[string]string{"explore.go": strings.Replace(src, logBufferBounds, "const Producers, Capacity int = 2, 2\n\nconst MaxLines = 0x2\n", 1)},
+			want:  map[string]string{"explore.go": strings.Replace(src, logBufferBounds, "const Producers, Capacity int = 3, 3\n\nconst MaxLines = 3\n", 1)},
+		},
+		{
+			// With no file marked for Gobra, Gobra reads every file, the
+			// explorer's too, and the check runs as it always has.
+			name:  "a package that marks nothing for Gobra",
+			files: map[string]string{"explore.go": src},
+			edit: func(t *testing.T, dir string) {
+				editFile(t, filepath.Join(dir, "logbuffer.go"), "// +gobra\n", "")
+			},
+			want: map[string]string{"explore.go": larger},
+		},
+		{
+			name:  "a test file's constants aren't the package's",
+			files: map[string]string{"explore.go": src, "explore_test.go": "package logbuffer\n\nconst MaxLines = 9\n"},
+			want:  map[string]string{"explore.go": larger},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := logBufferPackage(t, tc.files)
+			if tc.edit != nil {
+				tc.edit(t, dir)
+			}
+			got, reason := goLarger(dir, logBufferLarger)
+			if reason != "" {
+				t.Fatalf("the gate can't make the explorer larger: %s", reason)
+			}
+			rewritten := map[string]string{}
+			for name, b := range got {
+				rewritten[name] = string(b)
+			}
+			if !reflect.DeepEqual(rewritten, tc.want) {
+				t.Errorf("rewritten:\n%v\nwant:\n%v", rewritten, tc.want)
+			}
+		})
+	}
+}
+
+// When the gate can't make a Go explorer one size larger, it says why, on
+// one line a receipt can carry, naming files as the package names them and
+// never where the package is (#960). A bound's constant in a file marked for
+// Gobra is the code's, and Gobra proved that file as it's written, so the
+// gate never rewrites it to check a larger size (D-0068).
+func TestGoLargerSaysWhyItCant960(t *testing.T) {
+	src := logBufferExplorer(t)
+	const cant = "the explorer can't be made one size larger: "
+	withoutMaxLines := strings.Replace(src, "\tMaxLines  = 2\n", "", 1)
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		edit  func(t *testing.T, dir string)
+		sizes map[string]int
+		want  string
+	}{
+		{
+			name:  "a bound with no constant",
+			files: map[string]string{"explore.go": strings.ReplaceAll(src, "MaxLines", "MaxWrites")},
+			want:  cant + "the code package declares no constant named MaxLines",
+		},
+		{
+			name:  "two bounds with none",
+			files: map[string]string{"explore.go": strings.ReplaceAll(strings.ReplaceAll(src, "MaxLines", "MaxWrites"), "Producers", "Writers")},
+			want:  cant + "the code package declares no constant named MaxLines; the code package declares no constant named Producers",
+		},
+		{
+			name:  "a bound declared twice",
+			files: map[string]string{"explore.go": src, "shadow.go": "package logbuffer\n\nfunc limit() int {\n\tconst Capacity = 5\n\treturn Capacity\n}\n"},
+			want:  cant + "the code package declares Capacity 2 times",
+		},
+		{
+			name:  "a bound declared only inside a function",
+			files: map[string]string{"explore.go": withoutMaxLines, "lines.go": "package logbuffer\n\nfunc lines() int {\n\tconst MaxLines = 2\n\treturn MaxLines\n}\n"},
+			want:  cant + "the code package declares MaxLines only inside a function",
+		},
+		{
+			name:  "a bound that isn't a number written out",
+			files: map[string]string{"explore.go": strings.Replace(src, "\tCapacity  = 2\n", "\tCapacity  = 1 + 1\n", 1)},
+			want:  cant + "Capacity's value isn't a number written out",
+		},
+		{
+			name:  "a bound that repeats the one before it",
+			files: map[string]string{"explore.go": strings.Replace(src, "\tCapacity  = 2\n", "\tCapacity\n", 1)},
+			want:  cant + "Capacity's value isn't a number written out",
+		},
+		{
+			name:  "a bound in the code Gobra verifies",
+			files: map[string]string{"explore.go": withoutMaxLines},
+			edit: func(t *testing.T, dir string) {
+				appendFile(t, filepath.Join(dir, "logbuffer.go"), "\nconst MaxLines = 2\n")
+			},
+			want: cant + "MaxLines is declared in logbuffer.go, a file Gobra verifies, which the gate never rewrites (D-0068)",
+		},
+		{
+			name:  "no explorer",
+			files: map[string]string{"explore.go": strings.Replace(strings.Replace(src, logBufferInit, "", 1), logBufferSuccessors, "func successors(s State) []State {", 1)},
+			want:  cant + "the code package declares no explorer, Init with Try or Successors",
+		},
+		{
+			name:  "Init and nothing to take a step",
+			files: map[string]string{"explore.go": strings.Replace(src, logBufferSuccessors, "func successors(s State) []State {", 1)},
+			want:  cant + "the code package declares no explorer, Init with Try or Successors",
+		},
+		{
+			name:  "a file that doesn't parse",
+			files: map[string]string{"explore.go": src, "broken.go": "package logbuffer\n\nfunc {\n"},
+			want:  cant + "broken.go doesn't parse",
+		},
+		{
+			name:  "a file that isn't a regular file",
+			files: map[string]string{"explore.go": src},
+			edit: func(t *testing.T, dir string) {
+				if err := os.Symlink(filepath.Join(dir, "explore.go"), filepath.Join(dir, "linked.go")); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want: cant + "linked.go isn't a regular file",
+		},
+		{
+			name: "a package that can't be read",
+			edit: func(t *testing.T, dir string) {
+				if err := os.RemoveAll(dir); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want: cant + "the code package can't be read",
+		},
+		{
+			name:  "no bound with a next size",
+			files: map[string]string{"explore.go": src},
+			sizes: map[string]int{},
+			want:  "no bound has a next size: one size larger needs a number, or a set of numbered model values such as {p1, p2}",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := logBufferPackage(t, tc.files)
+			if tc.edit != nil {
+				tc.edit(t, dir)
+			}
+			sizes := logBufferLarger
+			if tc.sizes != nil {
+				sizes = tc.sizes
+			}
+			got, reason := goLarger(dir, sizes)
+			if got != nil || reason != tc.want {
+				t.Fatalf("goLarger = %d files, %q; want none, %q", len(got), reason, tc.want)
+			}
+			if strings.Contains(reason, filepath.Dir(dir)) || strings.Contains(reason, "\n") {
+				t.Errorf("the reason must be one line without the package's path: %q", reason)
+			}
+		})
+	}
+}
+
+func editFile(t *testing.T, name, from, to string) {
+	t.Helper()
+	b, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(b), from) != 1 {
+		t.Fatalf("%q isn't in %s once", from, name)
+	}
+	if err := os.WriteFile(name, []byte(strings.Replace(string(b), from, to, 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func appendFile(t *testing.T, name, text string) {
+	t.Helper()
+	b, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(name, append(b, text...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}

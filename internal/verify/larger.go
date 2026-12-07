@@ -6,15 +6,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/token"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/gitdek/invariant/internal/gobra"
 	"github.com/gitdek/invariant/internal/project"
 	"github.com/gitdek/invariant/internal/tlc"
 	"github.com/gitdek/invariant/internal/toolchain"
@@ -26,7 +31,8 @@ import (
 // code must agree there too: when TLC finishes one size larger, a code that
 // disagrees fails the gate, because it carries a bound. When TLC can't
 // finish, or finds a problem in the model there, nothing is claimed or
-// failed.
+// failed. Nor is it when the gate can't make a Go explorer one size larger,
+// and Message says why (#960).
 type Larger struct {
 	Passed     bool              `json:"passed"`
 	Required   bool              `json:"required,omitempty"` // TLC finished one size larger, so the code must agree
@@ -125,19 +131,138 @@ func environmentLarger(bounds map[string]string, parameters []string) map[string
 	return out
 }
 
-// explorerFile is where a Go project's explorer lives.
-const explorerFile = "explore.go"
+// noNextSize is why there's no check one size larger when no bound grows.
+const noNextSize = "no bound has a next size: one size larger needs a number, or a set of numbered model values such as {p1, p2}"
 
-// boundConst finds a bound's constant in an explorer or a driver, to change
-// its value: "\tCapacity = 2" in Go, "const Capacity = 2;" in TypeScript,
-// and "Capacity = 2" in Python.
+// goLarger is a Go package's explorer one size larger: the files that
+// declare its bounds' constants, by their names in the package, rewritten.
+// The explorer and its bounds are found by what the package declares,
+// whatever its files are named (#960): Init with Try or Successors, and for
+// each bound with a next size, a constant named after it, declared once in
+// the package, with its value written as a number. reason says why the gate
+// can't make the explorer one size larger, when it can't, on one line a
+// receipt can carry.
+func goLarger(dir string, sizes map[string]int) (rewritten map[string][]byte, reason string) {
+	if len(sizes) == 0 {
+		return nil, noNextSize
+	}
+	const cant = "the explorer can't be made one size larger: "
+	files, err := readGoPackage(dir)
+	if err != nil {
+		var e *goSourceError
+		if errors.As(err, &e) {
+			return nil, cant + e.reason
+		}
+		return nil, cant + "the code package can't be read"
+	}
+	if !explorerIn(files).Whole() {
+		return nil, cant + "the code package declares no explorer, Init with Try or Successors"
+	}
+	consts := goBoundConsts(files, sizes)
+	names := slices.Sorted(maps.Keys(sizes))
+	var problems []string
+	for _, name := range names {
+		found := consts[name]
+		switch {
+		case len(found) == 0:
+			problems = append(problems, "the code package declares no constant named "+name)
+		case len(found) > 1:
+			problems = append(problems, fmt.Sprintf("the code package declares %s %d times", name, len(found)))
+		case found[0].local:
+			problems = append(problems, "the code package declares "+name+" only inside a function")
+		case found[0].value == nil:
+			problems = append(problems, name+"'s value isn't a number written out")
+		case gobra.HasHeader(string(files[found[0].file].src)):
+			// Gobra proved the file as it's written. Rewritten, it would be
+			// other code than the proof's, and the code holds no bound.
+			problems = append(problems, fmt.Sprintf("%s is declared in %s, a file Gobra verifies, which the gate never rewrites (D-0068)", name, files[found[0].file].name))
+		}
+	}
+	if len(problems) > 0 {
+		return nil, cant + strings.Join(problems, "; ")
+	}
+	type edit struct {
+		start, end int
+		value      string
+	}
+	edits := map[int][]edit{}
+	for _, name := range names {
+		c := consts[name][0]
+		f := files[c.file]
+		edits[c.file] = append(edits[c.file], edit{f.fset.Position(c.value.Pos()).Offset, f.fset.Position(c.value.End()).Offset, strconv.Itoa(sizes[name])})
+	}
+	rewritten = map[string][]byte{}
+	for i, es := range edits {
+		// From the end of the file back, so each edit leaves the ones before
+		// it where they were.
+		slices.SortFunc(es, func(a, b edit) int { return b.start - a.start })
+		src := files[i].src
+		for _, e := range es {
+			src = slices.Concat(src[:e.start], []byte(e.value), src[e.end:])
+		}
+		rewritten[files[i].name] = src
+	}
+	return rewritten, ""
+}
+
+// goConst is a constant named after a bound: the file that declares it,
+// whether it's declared inside a function, and the number its value is
+// written as, if it's written as one.
+type goConst struct {
+	file  int
+	local bool
+	value *ast.BasicLit
+}
+
+// goBoundConsts finds every constant named after a bound in a package's
+// files, a function's own included: one there would hide the package's from
+// the code around it.
+func goBoundConsts(files []goSource, sizes map[string]int) map[string][]goConst {
+	found := map[string][]goConst{}
+	for i, f := range files {
+		top := map[ast.Decl]bool{}
+		for _, d := range f.file.Decls {
+			top[d] = true
+		}
+		ast.Inspect(f.file, func(n ast.Node) bool {
+			g, ok := n.(*ast.GenDecl)
+			if !ok || g.Tok != token.CONST {
+				return true
+			}
+			for _, spec := range g.Specs {
+				v, ok := spec.(*ast.ValueSpec)
+				if !ok {
+					continue
+				}
+				for j, name := range v.Names {
+					if _, bound := sizes[name.Name]; !bound {
+						continue
+					}
+					c := goConst{file: i, local: !top[g]}
+					if j < len(v.Values) {
+						if lit, ok := v.Values[j].(*ast.BasicLit); ok && lit.Kind == token.INT {
+							c.value = lit
+						}
+					}
+					found[name.Name] = append(found[name.Name], c)
+				}
+			}
+			return true
+		})
+	}
+	return found
+}
+
+// boundConst finds a bound's constant in a driver, or a Python core's
+// explorer, to change its value: "const Capacity = 2;" in TypeScript, and
+// "Capacity = 2" in Python. A Go explorer's are found by goLarger.
 func boundConst(name string) *regexp.Regexp {
 	return regexp.MustCompile(`(?m)^(\s*(?:export\s+)?(?:const\s+|let\s+)?` + regexp.QuoteMeta(name) +
 		`\s*(?::\s*number\s*)?=\s*)(\d+)(\s*;?\s*(?://.*|#.*)?)$`)
 }
 
-// declaresBounds says whether an explorer declares a constant for each of
-// the bounds, named after it, so the gate can make it one size larger.
+// declaresBounds says whether a driver declares a constant for each of the
+// bounds, named after it, so the gate can make it one size larger.
 func declaresBounds(src []byte, sizes map[string]int) bool {
 	if len(sizes) == 0 {
 		return false
@@ -150,7 +275,7 @@ func declaresBounds(src []byte, sizes map[string]int) bool {
 	return true
 }
 
-// largerExplorer is an explorer's source with its bounds one size larger.
+// largerExplorer is a driver's source with its bounds one size larger.
 func largerExplorer(src []byte, sizes map[string]int) []byte {
 	names := make([]string, 0, len(sizes))
 	for n := range sizes {
@@ -192,13 +317,17 @@ func (g Go) exploreLarger(ctx context.Context, projectDir, pkg string, sizes map
 	if err := copyTree(root, src); err != nil {
 		return Exploration{}, err
 	}
-	explorer := filepath.Join(src, rel, explorerFile)
-	b, err := os.ReadFile(explorer)
-	if err != nil {
-		return Exploration{}, err
+	// The explorer is made larger in the copy, which is what the sandbox
+	// builds, by the same rule that chose to run the check.
+	copied := filepath.Join(src, rel)
+	rewritten, reason := goLarger(copied, sizes)
+	if reason != "" {
+		return Exploration{}, errors.New("in the sandbox's copy, " + reason)
 	}
-	if err := os.WriteFile(explorer, largerExplorer(b, sizes), 0o644); err != nil {
-		return Exploration{}, err
+	for name, b := range rewritten {
+		if err := os.WriteFile(filepath.Join(copied, name), b, 0o644); err != nil {
+			return Exploration{}, err
+		}
 	}
 	if err := os.MkdirAll(agreeDir, 0o755); err != nil {
 		return Exploration{}, err
