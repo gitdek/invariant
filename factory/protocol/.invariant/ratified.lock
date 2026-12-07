@@ -1,35 +1,24 @@
 {
   "ratified": {
     "by": "gitdek",
-    "at": "2026-11-02T22:17:05Z",
-    "issue": 428,
-    "comment": "https://github.com/gitdek/invariant/issues/428#issuecomment-6589862585",
-    "proposal": "sha256:66edc304e86631eefbd2c5c2f7814764760b4ae5e91a09c6930ecc5020d82ea6",
-    "amends": "sha256:7a940fa942df2918af704e9c28d94506ad372aca53072029a85d97f517b45786",
-    "previous": "D-0209"
+    "at": "2026-12-07T16:20:06Z",
+    "issue": 975,
+    "comment": "https://github.com/gitdek/invariant/issues/975#issuecomment-7488455895",
+    "proposal": "sha256:817ae2f8a6d2a4677408e0df9561b68485ba6d26a3fd575cbee3235c80322580",
+    "amends": "sha256:66edc304e86631eefbd2c5c2f7814764760b4ae5e91a09c6930ecc5020d82ea6",
+    "previous": "#428"
   },
   "bounds": {
     "Actors": "{alice, mallory, invbot}",
-    "BaseRefs": "{trustedBase, otherBase}",
     "Bots": "{invbot}",
-    "Decisions": "{d1}",
-    "FollowPR": "followPR",
     "Heads": "{h1, h2}",
+    "ModeledProposal": "p2",
     "NoActor": "NoActor",
-    "NoAudit": "NoAudit",
     "NoHead": "NoHead",
     "NoP": "NoP",
-    "NoPR": "NoPR",
-    "NoPermit": "NoPermit",
-    "NoSource": "NoSource",
+    "NoRebuildReceipt": "NoRebuildReceipt",
     "Proposals": "{p1, p2}",
-    "PullRequests": "{sourcePR, followPR, unrelatedPR}",
     "Questions": "{f1, f2}",
-    "SourcePR": "sourcePR",
-    "TrustedBases": "{trustedBase}",
-    "WorkflowInitial": "c0",
-    "WorkflowStepRows": "{{{\"beforeTag\", c0}, {\"operationTag\", \"open\"}, {\"outcomeTag\", \"accepted\"}, {\"afterTag\", c1}}, {{\"beforeTag\", c1}, {\"operationTag\", \"merge\"}, {\"outcomeTag\", \"succeeded\"}, {\"afterTag\", cm}}, {{\"beforeTag\", c1}, {\"operationTag\", \"close\"}, {\"outcomeTag\", \"observed\"}, {\"afterTag\", cc}}, {{\"beforeTag\", cc}, {\"operationTag\", \"resume\"}, {\"outcomeTag\", \"accepted\"}, {\"afterTag\", c1}}, {{\"beforeTag\", c1}, {\"operationTag\", \"repair\"}, {\"outcomeTag\", \"observed\"}, {\"afterTag\", c2}}, {{\"beforeTag\", c2}, {\"operationTag\", \"repair\"}, {\"outcomeTag\", \"observed\"}, {\"afterTag\", c3}}, {{\"beforeTag\", c3}, {\"operationTag\", \"classify\"}, {\"outcomeTag\", \"observed\"}, {\"afterTag\", cb}}, {{\"beforeTag\", cb}, {\"operationTag\", \"retry\"}, {\"outcomeTag\", \"accepted\"}, {\"afterTag\", cr}}, {{\"beforeTag\", cr}, {\"operationTag\", \"merge\"}, {\"outcomeTag\", \"succeeded\"}, {\"afterTag\", crm}}, {{\"beforeTag\", c1}, {\"operationTag\", \"effect\"}, {\"outcomeTag\", \"failed\"}, {\"afterTag\", c1}}}",
-    "WorkflowViewRows": "{{{\"tokenTag\", c0}, {\"phaseTag\", \"none\"}, {\"holdTag\", \"false\"}, {\"allowanceTag\", allowance1}, {\"repairsTag\", \"0\"}}, {{\"tokenTag\", c1}, {\"phaseTag\", \"open\"}, {\"holdTag\", \"false\"}, {\"allowanceTag\", allowance1}, {\"repairsTag\", \"0\"}}, {{\"tokenTag\", c2}, {\"phaseTag\", \"open\"}, {\"holdTag\", \"false\"}, {\"allowanceTag\", allowance1}, {\"repairsTag\", \"1\"}}, {{\"tokenTag\", c3}, {\"phaseTag\", \"open\"}, {\"holdTag\", \"false\"}, {\"allowanceTag\", allowance1}, {\"repairsTag\", \"2\"}}, {{\"tokenTag\", cb}, {\"phaseTag\", \"blocked\"}, {\"holdTag\", \"false\"}, {\"allowanceTag\", allowance1}, {\"repairsTag\", \"2\"}}, {{\"tokenTag\", cc}, {\"phaseTag\", \"closed\"}, {\"holdTag\", \"true\"}, {\"allowanceTag\", allowance1}, {\"repairsTag\", \"0\"}}, {{\"tokenTag\", cr}, {\"phaseTag\", \"open\"}, {\"holdTag\", \"false\"}, {\"allowanceTag\", allowance2}, {\"repairsTag\", \"0\"}}, {{\"tokenTag\", cm}, {\"phaseTag\", \"merged\"}, {\"holdTag\", \"false\"}, {\"allowanceTag\", allowance1}, {\"repairsTag\", \"0\"}}, {{\"tokenTag\", crm}, {\"phaseTag\", \"merged\"}, {\"holdTag\", \"false\"}, {\"allowanceTag\", allowance2}, {\"repairsTag\", \"0\"}}}",
     "Writers": "{alice, invbot}"
   },
   "statements": [
@@ -37,511 +26,519 @@
       "name": "Spec",
       "kind": "spec",
       "says": "The factory starts with no post on the issue, and every step is a Next step.",
-      "sha256": "sha256:80e9e059a2089f4d4812c97de3c6b19c69359c7fe69cc548181f6260f84cfa2d",
-      "migrated_layout": "sha256:240eee9b7a89c2d008382edbd045a2bed736b5650ae033b4601decd23ff99cf3"
+      "sha256": "sha256:469e9a22b507b17ebd98adfe69eb1ed570334518283c551233fb0e182e0734cd",
+      "layout": "sha256:5fc2950642b56a0e6beab79e58e79fd6c089bee8fb36be25f9622dbba393d1cf"
     },
     {
       "name": "TypeOK",
       "kind": "invariant",
       "says": "The issue's state is always one of the ten kinds of post, and everything else the factory knows has its expected type.",
-      "sha256": "sha256:eaaed76c9c93d48d9b7cbbe3f2bb2e92101c8a425edaacd6759025dbb62487f6",
-      "migrated_layout": "sha256:9be9c4556c9c1feac925d220acbe8693a928173c34be81b7dda22e141cc3307e"
+      "sha256": "sha256:c745aae6cfb8a2554475f5d4be7120dc991afdf3a9d45ce01e27552329e98483",
+      "layout": "sha256:cfc4ddf50d8565ce186cf55bfc6bc21a22fd37491005192736df4255958b63cd"
     },
     {
       "name": "OnlyDirectorsDirect",
       "kind": "invariant",
       "says": "Every command the factory acted on came from a person with write access, never from anyone else or from a bot.",
       "sha256": "sha256:0238f6f0b4a1ec8e175e5803f80bf9419f161f2e722e97691ff5e712764a4925",
-      "migrated_layout": "sha256:0238f6f0b4a1ec8e175e5803f80bf9419f161f2e722e97691ff5e712764a4925"
+      "layout": "sha256:0238f6f0b4a1ec8e175e5803f80bf9419f161f2e722e97691ff5e712764a4925"
     },
     {
       "name": "RatifiesCurrentProposal",
       "kind": "invariant",
       "says": "Whenever something is ratified, built or merged, it is the current proposal.",
       "sha256": "sha256:5d3c9184f121258a2e8bd549926d4bb105ea0a810ec298dcb42e4a0cbbc3da7b",
-      "migrated_layout": "sha256:df5a9fc78262ccb63c09763e2adc6ff8f3d2b4a220db9705ad586faee5a55f2f"
+      "layout": "sha256:df5a9fc78262ccb63c09763e2adc6ff8f3d2b4a220db9705ad586faee5a55f2f"
     },
     {
       "name": "NoOpenQuestionsWhenRatified",
       "kind": "invariant",
       "says": "Nothing is ratified while a question is still open.",
       "sha256": "sha256:65a6e5c02b8a56b5c286aafe5caee5a6fe1b274e19efe7969bd51686221204f9",
-      "migrated_layout": "sha256:65a6e5c02b8a56b5c286aafe5caee5a6fe1b274e19efe7969bd51686221204f9"
+      "layout": "sha256:65a6e5c02b8a56b5c286aafe5caee5a6fe1b274e19efe7969bd51686221204f9"
     },
     {
       "name": "AmendsHeldLock",
       "kind": "invariant",
       "says": "A proposal is ratified only while the base branch holds the lock it amends.",
       "sha256": "sha256:54ee8e8c46536a1e4114c83f8c5c769a290e3bf205b08cad3b8a40ea63995c68",
-      "migrated_layout": "sha256:54ee8e8c46536a1e4114c83f8c5c769a290e3bf205b08cad3b8a40ea63995c68"
+      "layout": "sha256:54ee8e8c46536a1e4114c83f8c5c769a290e3bf205b08cad3b8a40ea63995c68"
     },
     {
       "name": "MergedGatePassed",
       "kind": "invariant",
       "says": "When the factory merges, CI's gate passed on the commit it merged.",
       "sha256": "sha256:50298b03a54a6477a520c5e69d5f00143e79df3f0f97c9e11a809f47beff7e89",
-      "migrated_layout": "sha256:50298b03a54a6477a520c5e69d5f00143e79df3f0f97c9e11a809f47beff7e89"
+      "layout": "sha256:50298b03a54a6477a520c5e69d5f00143e79df3f0f97c9e11a809f47beff7e89"
     },
     {
       "name": "MergedCurrentHead",
       "kind": "invariant",
       "says": "When the factory merges, the commit it merged is the pull request's current head.",
       "sha256": "sha256:c0e18793d17540760d7081d0201de32f7f3766a82e064613599e4aa88ee1c64e",
-      "migrated_layout": "sha256:c0e18793d17540760d7081d0201de32f7f3766a82e064613599e4aa88ee1c64e"
+      "layout": "sha256:c0e18793d17540760d7081d0201de32f7f3766a82e064613599e4aa88ee1c64e"
     },
     {
       "name": "MergedOneProject",
       "kind": "invariant",
       "says": "When the factory merges, the pull request changes only its one project.",
       "sha256": "sha256:21a83dfeda7606659eddade066d3c21b3af143458d87a1c425dc87fd3182ed67",
-      "migrated_layout": "sha256:21a83dfeda7606659eddade066d3c21b3af143458d87a1c425dc87fd3182ed67"
+      "layout": "sha256:21a83dfeda7606659eddade066d3c21b3af143458d87a1c425dc87fd3182ed67"
     },
     {
       "name": "MergedLockRatified",
       "kind": "invariant",
       "says": "When the factory merges, the project's lock is exactly the ratified proposal.",
       "sha256": "sha256:423e4e80eb0d0c0d54d5827b051ef28b3811054b5fe580c70731fe6eeb04f8ef",
-      "migrated_layout": "sha256:423e4e80eb0d0c0d54d5827b051ef28b3811054b5fe580c70731fe6eeb04f8ef"
+      "layout": "sha256:423e4e80eb0d0c0d54d5827b051ef28b3811054b5fe580c70731fe6eeb04f8ef"
     },
     {
       "name": "StopLimit",
       "kind": "invariant",
       "says": "At most two builds of an issue stop partway before a writer says retry.",
       "sha256": "sha256:eefc48a346f94c4c71ac2ed1c1b98d6d7b6348680047b7474a46af1e7de0558e",
-      "migrated_layout": "sha256:eefc48a346f94c4c71ac2ed1c1b98d6d7b6348680047b7474a46af1e7de0558e"
+      "layout": "sha256:eefc48a346f94c4c71ac2ed1c1b98d6d7b6348680047b7474a46af1e7de0558e"
     },
     {
       "name": "StoppedHasNoPullRequest",
       "kind": "invariant",
       "says": "When a build stops, or the factory refuses to start one, there is no pull request.",
       "sha256": "sha256:7181be45875df8f30e772072af4a426e20bd3f179d3894d409864519a2dc7c46",
-      "migrated_layout": "sha256:7181be45875df8f30e772072af4a426e20bd3f179d3894d409864519a2dc7c46"
+      "layout": "sha256:7181be45875df8f30e772072af4a426e20bd3f179d3894d409864519a2dc7c46"
     },
     {
       "name": "BuildStartsClean",
       "kind": "invariant",
       "says": "When a ratified proposal waits for its build, nothing is left of an earlier pull request: no head, CI result, lock, scope or merge.",
       "sha256": "sha256:440198691feedfc480aa9a981d45144a5b98b977e87b2a3a9b9dff09a92b8d66",
-      "migrated_layout": "sha256:4c2aef22962159fc42a67f08f3236c99e2fe386bef098ad9aab5d53980176430"
+      "layout": "sha256:4c2aef22962159fc42a67f08f3236c99e2fe386bef098ad9aab5d53980176430"
     },
     {
       "name": "RebuildsOwnFailures",
       "kind": "invariant",
-      "says": "A retry retires a pull request to build its ratified proposal again only after the build failed its own gate in the factory's run, never after CI's gate failed or the pull request couldn't merge.",
-      "sha256": "sha256:215d1af1c0c45137f17505077f54903911d7f3db7c74fbf25a4ddf268b7d4191",
-      "migrated_layout": "sha256:215d1af1c0c45137f17505077f54903911d7f3db7c74fbf25a4ddf268b7d4191"
+      "says": "A retry rebuilds a pull request only after a plan build failed its own gate, or after a writer posted the retry following the human close of an unmerged modeled draft originating in an own-gate failure, including that draft after watching and CI failure.",
+      "sha256": "sha256:acc6c0bbdb5a1958dd019ce9a8dcc58ef9a5b61804acda17d641cbecbadf7a07",
+      "layout": "sha256:b4e194c79f1c7a79314c64e14ac63c0170f4606e1332334c050da0d9a5ebdb8e"
     },
     {
       "name": "QuestionsAsked",
       "kind": "witness",
       "says": "The factory can ask questions.",
       "sha256": "sha256:1adfe0964c0c7b18e37d78c490e26e6040036c8af405f0c2a601f22621338e71",
-      "migrated_layout": "sha256:1adfe0964c0c7b18e37d78c490e26e6040036c8af405f0c2a601f22621338e71"
+      "layout": "sha256:1adfe0964c0c7b18e37d78c490e26e6040036c8af405f0c2a601f22621338e71"
     },
     {
       "name": "GotStuck",
       "kind": "witness",
       "says": "The factory can get stuck.",
       "sha256": "sha256:5f231a2c4975253ba07381d687137dcc63c3da6db14478068458b8bf1c337f67",
-      "migrated_layout": "sha256:5f231a2c4975253ba07381d687137dcc63c3da6db14478068458b8bf1c337f67"
+      "layout": "sha256:5f231a2c4975253ba07381d687137dcc63c3da6db14478068458b8bf1c337f67"
     },
     {
       "name": "FoundUnsupported",
       "kind": "witness",
       "says": "The factory can find an issue unsupported.",
       "sha256": "sha256:b78346b198d44eb9cccfa768b4c3185c566c70b622c1652150cebdc12c1027eb",
-      "migrated_layout": "sha256:b78346b198d44eb9cccfa768b4c3185c566c70b622c1652150cebdc12c1027eb"
+      "layout": "sha256:b78346b198d44eb9cccfa768b4c3185c566c70b622c1652150cebdc12c1027eb"
     },
     {
       "name": "PullRequestFailed",
       "kind": "witness",
       "says": "A pull request can fail CI's gate.",
       "sha256": "sha256:1743b153e13eaa60c8ac0c6ff3d0094b23871d71cf5afa41007dc9b531fb5155",
-      "migrated_layout": "sha256:1743b153e13eaa60c8ac0c6ff3d0094b23871d71cf5afa41007dc9b531fb5155"
+      "layout": "sha256:1743b153e13eaa60c8ac0c6ff3d0094b23871d71cf5afa41007dc9b531fb5155"
     },
     {
       "name": "OthersClosed",
       "kind": "witness",
       "says": "Someone else can close the pull request.",
       "sha256": "sha256:798e5eff277701c2cc8959d37a8b781d96b080fe16f8a07f580a97642d737c95",
-      "migrated_layout": "sha256:798e5eff277701c2cc8959d37a8b781d96b080fe16f8a07f580a97642d737c95"
+      "layout": "sha256:798e5eff277701c2cc8959d37a8b781d96b080fe16f8a07f580a97642d737c95"
     },
     {
       "name": "OthersMerged",
       "kind": "witness",
       "says": "Someone else can merge the pull request.",
       "sha256": "sha256:c0a472dff91cdc603bd9c8f6b809814fbfe2687bcac6784f653a18f87fcf3f40",
-      "migrated_layout": "sha256:c0a472dff91cdc603bd9c8f6b809814fbfe2687bcac6784f653a18f87fcf3f40"
+      "layout": "sha256:c0a472dff91cdc603bd9c8f6b809814fbfe2687bcac6784f653a18f87fcf3f40"
     },
     {
       "name": "FactoryMerges",
       "kind": "witness",
       "says": "The factory can merge its pull request.",
       "sha256": "sha256:b2b6899909ca1918cdc814903791cccf95779a14de8a1730290a82a728ce33e9",
-      "migrated_layout": "sha256:b2b6899909ca1918cdc814903791cccf95779a14de8a1730290a82a728ce33e9"
+      "layout": "sha256:b2b6899909ca1918cdc814903791cccf95779a14de8a1730290a82a728ce33e9"
     },
     {
       "name": "AmendmentMerges",
       "kind": "witness",
       "says": "The factory can merge an amendment to an existing lock.",
       "sha256": "sha256:1636cbb592bfbe1483435fd9025d1a9bc6a32a99cf36cf14fea8a16a83bef4c8",
-      "migrated_layout": "sha256:1636cbb592bfbe1483435fd9025d1a9bc6a32a99cf36cf14fea8a16a83bef4c8"
+      "layout": "sha256:1636cbb592bfbe1483435fd9025d1a9bc6a32a99cf36cf14fea8a16a83bef4c8"
     },
     {
       "name": "BuildStopped",
       "kind": "witness",
       "says": "A build can stop before it makes a pull request, and the factory posts that it failed.",
       "sha256": "sha256:83e1c86d16ba971d04e2f40d29209acfb18d2e805f8206cd5ff1e84fdda7a9e3",
-      "migrated_layout": "sha256:83e1c86d16ba971d04e2f40d29209acfb18d2e805f8206cd5ff1e84fdda7a9e3"
+      "layout": "sha256:83e1c86d16ba971d04e2f40d29209acfb18d2e805f8206cd5ff1e84fdda7a9e3"
     },
     {
       "name": "BuildRefusedAtLimit",
       "kind": "witness",
       "says": "After two builds of an issue stop partway, the factory can refuse to start a third and post that the build failed.",
       "sha256": "sha256:cdaab345046482a65d3e7176a4cdb9dfdceb749f9a3f4ea637d875fd7b9a0c89",
-      "migrated_layout": "sha256:cdaab345046482a65d3e7176a4cdb9dfdceb749f9a3f4ea637d875fd7b9a0c89"
+      "layout": "sha256:cdaab345046482a65d3e7176a4cdb9dfdceb749f9a3f4ea637d875fd7b9a0c89"
     },
     {
       "name": "OwnGateFailed",
       "kind": "witness",
       "says": "When the code fails the gate in the factory's own run, the factory can open a draft pull request and post that the build failed.",
       "sha256": "sha256:92234d240b42ae4d6e64af6ba588b757303157d959731fdee72f5ea5ce5c9b8a",
-      "migrated_layout": "sha256:92234d240b42ae4d6e64af6ba588b757303157d959731fdee72f5ea5ce5c9b8a"
+      "layout": "sha256:92234d240b42ae4d6e64af6ba588b757303157d959731fdee72f5ea5ce5c9b8a"
     },
     {
       "name": "CannotMerge",
       "kind": "witness",
       "says": "A pull request that passed CI's gate but changes more than its one project or has a lock other than the ratified proposal can fail.",
       "sha256": "sha256:ebf58d856eb1bde5999e609cb62a702123d63ebad711c7ad830b0b85fd56cb11",
-      "migrated_layout": "sha256:ebf58d856eb1bde5999e609cb62a702123d63ebad711c7ad830b0b85fd56cb11"
+      "layout": "sha256:ebf58d856eb1bde5999e609cb62a702123d63ebad711c7ad830b0b85fd56cb11"
     },
     {
       "name": "RebuiltAndMerged",
       "kind": "witness",
       "says": "A writer's retry can build a build that failed its own gate again, and the factory can merge the new build's pull request.",
       "sha256": "sha256:cd5c302d15b841db2e4e20c6c2dfed3ccda74e855e96abe29117c4678ffe3f52",
-      "migrated_layout": "sha256:cd5c302d15b841db2e4e20c6c2dfed3ccda74e855e96abe29117c4678ffe3f52"
+      "layout": "sha256:cd5c302d15b841db2e4e20c6c2dfed3ccda74e855e96abe29117c4678ffe3f52"
     },
     {
       "name": "RebuiltAndStopped",
       "kind": "witness",
       "says": "After a retry builds a failed build again, the new build can stop before it makes a pull request, and the factory posts that it failed.",
       "sha256": "sha256:29abd130ea8e102ce047fe4b0218aaf13472a705c44d5da50c1991da74ff7c70",
-      "migrated_layout": "sha256:29abd130ea8e102ce047fe4b0218aaf13472a705c44d5da50c1991da74ff7c70"
+      "layout": "sha256:29abd130ea8e102ce047fe4b0218aaf13472a705c44d5da50c1991da74ff7c70"
     },
     {
       "name": "RebuiltFailedAgain",
       "kind": "witness",
       "says": "The new build can fail its own gate again and leave another draft pull request, for another retry.",
       "sha256": "sha256:32882d58096b91982c49abde4f956b15d1e6c724da3136fcce392fe90dae07d2",
-      "migrated_layout": "sha256:32882d58096b91982c49abde4f956b15d1e6c724da3136fcce392fe90dae07d2"
+      "layout": "sha256:32882d58096b91982c49abde4f956b15d1e6c724da3136fcce392fe90dae07d2"
     },
     {
       "name": "ObeyAnyone",
       "kind": "bug",
       "says": "A bot or someone without write access gets the factory to take the issue.",
       "expect": "OnlyDirectorsDirect",
-      "sha256": "sha256:b919f5f16e41ca545acae8f2506d886f48104fb7a1c39dcdb1f37bd48bda78dd",
-      "migrated_layout": "sha256:227e554fecb3afd2e057788613d7f62055bdc3be45ebcf3365ff0307048b422a"
+      "sha256": "sha256:394ad26686bc945b35b693cf3c19c0d1b2c96c9d3f24301f2ff0815bfb13acd7",
+      "layout": "sha256:249a8b86c42775260bce20d0b1be4984fcf1bd17dcae616c7347e6906befab22",
+      "code_behavior": "hypothetical"
     },
     {
       "name": "RatifyEarlier",
       "kind": "bug",
       "says": "A ratify naming an earlier proposal's hash is accepted.",
       "expect": "RatifiesCurrentProposal",
-      "sha256": "sha256:36ce58c26e6378da1158163458f977e292c89f8ce2e3a2357d69d8182dbf8923",
-      "migrated_layout": "sha256:d5cbc181912f081f04d690f484d23623b3d0f6e64545ea33aaaf57c8aa52605e"
+      "sha256": "sha256:c929f3d4f8c30415cc44f46ff908ce794c21e270e799da44c68da1204679ab0e",
+      "layout": "sha256:7295017996c2cf6816a4c5299852fb966fd0072ab603ac3e9b6a61eaa3e6ad2f",
+      "code_behavior": "hypothetical"
     },
     {
       "name": "RatifyOverMovedLock",
       "kind": "bug",
       "says": "An amendment is ratified after the base branch's lock has moved.",
       "expect": "AmendsHeldLock",
-      "sha256": "sha256:77d15458328e30f7bebf79a83bd5704eeb0327967c93a022b532f6f239878374",
-      "migrated_layout": "sha256:72efdac2ad5a198e5ce94087717f2e627ba66a9adeeb5f6b21ada6e9ea1fe961"
+      "sha256": "sha256:7d47f2144f325d2fb28abf86d90fcd871835cf92a0687188ce16ca04ef11a983",
+      "layout": "sha256:e9cfb3a064802128e5edb6cd97af2a6929ea8718e345c65e060cf953455f2408",
+      "code_behavior": "hypothetical"
     },
     {
       "name": "MergeOnAnyPass",
       "kind": "bug",
       "says": "The factory merges a commit that passed CI even though it is no longer the pull request's head.",
       "expect": "MergedCurrentHead",
-      "sha256": "sha256:a407dc06f52404d3313130336a7959fa2cebc31abf38caaf75231b76b3776f24",
-      "migrated_layout": "sha256:0dc0844554ddb15a3352374606a4321251501a6cd0de1004680481ffd9da3056"
+      "sha256": "sha256:29d80c89d9a4b7dea418acd6bcab31532b4f465a6452e1e82f92b31c9beb9f07",
+      "layout": "sha256:71737413e3801eb3a54aa7345487ff7c7dcd416e3f61a0bb21443392d42a813e",
+      "code_behavior": "hypothetical"
     },
     {
       "name": "MergeIgnoringLock",
       "kind": "bug",
       "says": "The factory merges without checking that the project's lock is the ratified proposal.",
       "expect": "MergedLockRatified",
-      "sha256": "sha256:aaac9a6d9b84078c7fbeb5bdbe22b19640f9fb6f1d7608586dc67dcb13f2e49b",
-      "migrated_layout": "sha256:8050be75ac0d0bf278e4a8d9202af8d2a6acbd06f8a79547c380903dc0ac882b"
+      "sha256": "sha256:c1088a35168568314be52973c3d68ae6e96b42db7d7ad6648f5577bc776bd3c8",
+      "layout": "sha256:d996f794da972c9b30245be971fefef967687b2072b81e218760879dcc1e7c70",
+      "code_behavior": "hypothetical"
     },
     {
       "name": "StartPastLimit",
       "kind": "bug",
       "says": "The factory starts a third build after two builds of the issue have stopped partway and no writer has said retry.",
       "expect": "StopLimit",
-      "sha256": "sha256:68fefa0d4df1ab5de015116dd8e4fceba422af5da0c2cb446ca4c5f25ed70df3",
-      "migrated_layout": "sha256:6f19ea20d8ac76df5fd64f6b2c95c8f333dead1bd061b948e4d3a01d088b7579"
+      "sha256": "sha256:ea634ff60860460637efc179f604867cf78e27750fa209d6b552f839c010fe2d",
+      "layout": "sha256:61c2ebf9831006bb3cf935618b6435b18334b43c7a3d4967e322d69df87fc7e4",
+      "code_behavior": "hypothetical"
     },
     {
       "name": "MergeFailedBuild",
       "kind": "bug",
       "says": "The factory merges a pull request whose build failed, before a writer says retry and CI's gate passes.",
       "expect": "MergedGatePassed",
-      "sha256": "sha256:c06221cc00296d42d0c4c3889cc5a20dee4d9c11dc6048fbb463d918749b7fd7",
-      "migrated_layout": "sha256:1309a6cfca9089f35c7165ad554431bd5df1909ddd46661b6a08567b12e2ba63"
+      "sha256": "sha256:7f76fce4d026fd84d39da27f9cdbe7d57dd522c0f33977ffc3a11c265d808056",
+      "layout": "sha256:4645e15203ff5ef26e3d010a6c8df439cd4b7c0dcec6a771f0cf0383ef6b36be",
+      "code_behavior": "hypothetical"
     },
     {
       "name": "RebuildKeepsDraft",
       "kind": "bug",
       "says": "A retry builds a failed build again but keeps its draft's head, CI's result and lock for the next build.",
       "expect": "BuildStartsClean",
-      "sha256": "sha256:fafe017622818cdb7cb84ffa612d447adb4ddfb349d277634f396092ed598db9",
-      "migrated_layout": "sha256:4cdc2170f105a8f8aeeb55dfd688ebd233acdace089acef06f2bcfe978b5e1a8"
+      "sha256": "sha256:852f8692dbc25c85d77eff411b22dc57024245e6987c5821e67d516d76cabe40",
+      "layout": "sha256:f3c8644a382b8c2841795aa6f3ee5c7dbcd51aa14ecabdfe8d2897f74fb42453",
+      "code_behavior": "hypothetical"
     },
     {
       "name": "RebuildAfterCI",
       "kind": "bug",
-      "says": "A retry builds a pull request that failed CI's gate again, instead of watching it again.",
+      "says": "A retry rebuilds an open pull request merely because CI's gate failed, without an eligible human close and a retry posted after it.",
       "expect": "RebuildsOwnFailures",
-      "sha256": "sha256:a4bf7c9817edd501a0440a29365b0cf7ada699a3b70bb58af1ec099b5fd5bf01",
-      "migrated_layout": "sha256:08d11d3043323806cadadead7ea9cd1bd5ec1b8ed381982a1da575eea3ddcc33"
+      "sha256": "sha256:44a26c379bf6237ca91bbb6ab43e64b33d8ec195d6682caec2279e6fa4e20f10",
+      "layout": "sha256:fd7b8a5654ef97aae4ea670bbc5c0e766242dd045e1f2d6f0f1e6e8386d1ebf1",
+      "code_behavior": "hypothetical"
     },
     {
-      "name": "FollowupSourceAuthorized",
+      "name": "ClosedRebuildAuthorized",
       "kind": "invariant",
-      "says": "A decision follow-up is authorized only by the exact ratified plan in its merged source pull request and the decision that source still owes.",
-      "sha256": "sha256:e213fca125c7621b2f42ec53ad35ae52a95f5340e24c3e3aafa041522a56a265",
-      "migrated_layout": "sha256:7a5e1b7c75d7424fe0ce2a962306a4070e184d0ba13accd07189cf1e2bf5bdc8"
+      "says": "Rebuilding a modeled draft requires its own-gate origin, an unmerged human close and a writer retry posted after that close for the same draft.",
+      "sha256": "sha256:eef7b9fcc7b2945593995fd5784eb9e5ce99fa6b875105abd01003df625edf66",
+      "layout": "sha256:d40da403720716cadf4750a97660e98e317f0f90d1def7fa9f72787d639296c7"
     },
     {
-      "name": "FollowupAssociationAuthenticated",
+      "name": "ClosedRebuildKeepsRatification",
       "kind": "invariant",
-      "says": "A follow-up must match the independently verified association between its source obligation and its own pull-request identity, so a claimed source or matching branch cannot authorize another pull request.",
-      "sha256": "sha256:67af1993e7fb90e39973c3855668c0a0e328aedd6ca279e91d434b76826ff45f",
-      "migrated_layout": "sha256:690b5092f013952f3c70d1be44d9de41b4deb262c2bbe0d637a1a14dcec309f3"
+      "says": "Rebuilding a closed modeled draft preserves its proposal, ratification and ratified amendment basis.",
+      "sha256": "sha256:f668f9eb7232cb68d7aec8062f2c6c616823761186d27853205f3d9234dc39c8",
+      "layout": "sha256:dcf74b7a2a499055ed2be8f0254b0da0d42d2331104369c17740ae96d47b7b4d"
     },
     {
-      "name": "FollowupSourcePreserved",
+      "name": "ClosedRebuildResetsStops",
       "kind": "invariant",
-      "says": "Observing or processing a decision follow-up preserves the source issue’s ratified plan and merged history.",
-      "sha256": "sha256:4954cb3a26a0eb3a860a1178502c7f74acbcafc7e7018b0dd991e2d3cfd13d60",
-      "migrated_layout": "sha256:d5f837dd30fd76a1418f4e6c93c56e606f9a955ec4268c1a0f45dbbb556431ed"
+      "says": "Rebuilding a closed modeled draft resets the stopped-build count.",
+      "sha256": "sha256:83fac7b079a2b87760e12495482c31997ec600a752d94ea76361fd827ab501ce",
+      "layout": "sha256:83fac7b079a2b87760e12495482c31997ec600a752d94ea76361fd827ab501ce"
     },
     {
-      "name": "FollowupStableIdentity",
+      "name": "RetryAttachedToDraft",
       "kind": "invariant",
-      "says": "An authorized follow-up keeps its own pull-request identity through every accepted step, including retries and resumes.",
-      "sha256": "sha256:2d2881500ad194bedab653c85f1a5e60f64879f65295bdaaaca480babdf2ec00",
-      "migrated_layout": "sha256:b38d5772d06b755d1dba8fb88b81cc5469aba930770a53a92b794ae4a73ad1ba"
+      "says": "A modeled retry intent belongs only to its current eligible draft and cannot survive retirement of that build.",
+      "sha256": "sha256:8717e8d0a32e593f0c1e31e0eaa509f01583774b156645bf1791d850b443f31c",
+      "layout": "sha256:0571f0b27e4a812fd030da1fc4f6106666a8edd05c11b69d6b1e1d160cdb8929"
     },
     {
-      "name": "FollowupNoNewRatification",
+      "name": "WatchCloseNeedsAnotherRetry",
       "kind": "invariant",
-      "says": "A decision follow-up neither ratifies a new plan nor fabricates a project lock.",
-      "sha256": "sha256:dbced37802c8fcd8d5609f516a418885128b0745ee63473cbaf5d195049dd376",
-      "migrated_layout": "sha256:d0a7fefcae0880614641a81105787a8a472e15a56129b448859d665c63b98b5a"
+      "says": "Answering a watch request whose draft has closed leaves it closed and tells the writer that another retry is required.",
+      "sha256": "sha256:3731de1c1fbe0ba636e22ce019092e3520d652ee3d72d2f27b3a2bfe560b1e28",
+      "layout": "sha256:9e492db08207f17eb35314d7e03de011ed67a7b9021713ffa886644ae8d524ce"
     },
     {
-      "name": "FollowupMergedCurrentHead",
+      "name": "DraftProvenanceIsLive",
       "kind": "invariant",
-      "says": "When the factory merges a decision follow-up, it merges that follow-up’s current head.",
-      "sha256": "sha256:157e283748917b249f6415ae56deefc51ce11cd6031a70181d6dd77368bc6814",
-      "migrated_layout": "sha256:700061ec92eb94d1d8364146ab5ab0cee64e9a9c2e38cfb46e8c74e594db3f07"
+      "says": "Draft and close provenance exist only for a current unmerged modeled draft, and a rebuild receipt exists only while its authorized replacement is waiting to build.",
+      "sha256": "sha256:e5c0a9f4f14c9dd4a16154c8a987d382295c074dbd848c27d72043a2e5cfd5be",
+      "layout": "sha256:b22943cbdaaad17e32e953f31f7113dc3676a5d21c099d608669776909de2e04"
     },
     {
-      "name": "FollowupNarrowMerge",
-      "kind": "invariant",
-      "says": "A follow-up merge requires independently verified scope on its current head containing only decisions/, SPEC.md and README.md changes tied to its source obligation.",
-      "sha256": "sha256:ec0d5d6da80776a8545df4115310ff962af658bc41d6b41d527591f8dc8ac0dc",
-      "migrated_layout": "sha256:aed4a3a2fd03d9eff2b27b7d5c8ee1d8bce8a8d71202da7857d2a98a257ca586"
-    },
-    {
-      "name": "FollowupCurrentDecisionChecks",
-      "kind": "invariant",
-      "says": "A follow-up merge requires successful current-head decision checks including the decision graph check, with the project gate either passed or intentionally skipped together with independently verified follow-up scope.",
-      "sha256": "sha256:43c586dea40f43a950f8afe165def8df06dd4aabd2546e91674ceee1f59e3222",
-      "migrated_layout": "sha256:6b3db8a078938e7e1e4425e7a02f8a9461b849055aeae79c185c9b9137bf4f20"
-    },
-    {
-      "name": "FollowupTrustedBase",
-      "kind": "invariant",
-      "says": "The factory merges a decision follow-up only into a trusted base.",
-      "sha256": "sha256:d107c0a2b29a761ca29d5b1c21929f71d193d6820361a534a1d64b87e44b7a5f",
-      "migrated_layout": "sha256:9a02966ff991e15fbf67d1b486381fbaae70a43ed0bebfdc27e556feb2067813"
-    },
-    {
-      "name": "FollowupCommandsAuthorized",
-      "kind": "invariant",
-      "says": "Only an authenticated person with repository write access, never a bot, may request a decision follow-up retry or resume.",
-      "sha256": "sha256:113bfed8bfb2bdb500f8043ee2e029e8608bcb2e15d59826da46984a2f806f1b",
-      "migrated_layout": "sha256:bc5188ee1eaaa392dd11876907305d2d3f75cfe746ec84a5a926f120b1ee3473"
-    },
-    {
-      "name": "FollowupCoreAccepted",
-      "kind": "invariant",
-      "says": "Given an externally supplied acceptance receipt from the amended Workflow for the exact request context, every applied follow-up step preserves that context and its accepted before-state, after-state and effect outcome.",
-      "sha256": "sha256:a0e838d38447d5639cd46e20bdab443c5fd8fdb296399bb4c2a6d9d59fb17636",
-      "migrated_layout": "sha256:276e6955cb2d2d5529a9f2d63a5769969d443c8b52128b172d5d0c559572e09a"
-    },
-    {
-      "name": "FollowupHumanHold",
-      "kind": "invariant",
-      "says": "A closed follow-up retains its human hold, and only an accepted explicit resume can clear a hold before a merge.",
-      "sha256": "sha256:5cbb52ded09bbd0e463594d4fa03b57ada5d7e1e36f4a734901d58f7b44c2c6e",
-      "migrated_layout": "sha256:2e2858e16bd7de6f80b41d1b17267e79ce865898946673ee3248796e4d5b2a7d"
-    },
-    {
-      "name": "FollowupRetryRenewsAllowance",
-      "kind": "invariant",
-      "says": "An accepted retry of blocked follow-up work renews its repair allowance with no repairs used.",
-      "sha256": "sha256:c921795bff020824eda749e0030a2431574ab715ee33b8b5800207409bbd1717",
-      "migrated_layout": "sha256:3a0902cc650ec3ed3e46bf8d3bcaf29475b0dcad2fc6856cd2309ea8992b9b8e"
-    },
-    {
-      "name": "FollowupClosedRetryResumes",
-      "kind": "invariant",
-      "says": "A retry of closed follow-up work is an explicit resume of the same existing pull request.",
-      "sha256": "sha256:f346840d0fc7581208d6d63984f8497e4ec540d832830ee16a036d204f220d83",
-      "migrated_layout": "sha256:815edc4676c7a3a436840a68831c45fbb14d523a35c86d0faf0cfda8eb2cc815"
-    },
-    {
-      "name": "FollowupTwoRepairsPerAllowance",
-      "kind": "invariant",
-      "says": "The amended Workflow’s repair count for a follow-up’s current allowance stays at most two.",
-      "sha256": "sha256:0b71c1385b000ef0673445a4332d0018d2a210ef1e545d7fc8bbb4cb2e68f2ad",
-      "migrated_layout": "sha256:849f7b6fae31abe104f637caa916a71d2a319bcae3e9e5ebe814dce49d162265"
-    },
-    {
-      "name": "HumanMergedPlanFollowupMerges",
+      "name": "ClosedOwnGateRetryReady",
       "kind": "witness",
-      "says": "With the corresponding Workflow steps accepted, an eligible plan merged by a person with write access can lead to a follow-up merge.",
-      "sha256": "sha256:930f01dbae4b2025e455f0821b8b7b1a8478765b5bcbdde8134c79c28c5e7fc4",
-      "migrated_layout": "sha256:1f016b67459aed79406c261510c3c5a17771b33b2be194251fd355e16450e337"
+      "says": "An own-gate failed modeled draft can close and a later writer retry can return its same ratification to build.",
+      "sha256": "sha256:70e5a60ee5222e6167c77bad4fdbe6cc80ef2b45b6887249a3df34b747b3de9d",
+      "layout": "sha256:70e5a60ee5222e6167c77bad4fdbe6cc80ef2b45b6887249a3df34b747b3de9d"
     },
     {
-      "name": "ClosedFollowupResumesSamePR",
+      "name": "ClosedCIRetryReady",
       "kind": "witness",
-      "says": "With the corresponding Workflow resume accepted, a closed follow-up can resume under the same pull-request identity.",
-      "sha256": "sha256:8b1fbe281344e39bd664e023f77eefdbfcfaf643056db75aef410442e657bc89",
-      "migrated_layout": "sha256:77c7a6ddbc68e4cfd4aaa2e57fbf8ecf66a4bc9f07e34efad769085a18a54c7f"
+      "says": "An own-gate failed modeled draft can be watched, fail CI, close and return its same ratification to build on a later writer retry.",
+      "sha256": "sha256:800e4f02b82ca69eb37d3cfff903cdeb89fb1aadde0e76661914b6598aafe7c4",
+      "layout": "sha256:800e4f02b82ca69eb37d3cfff903cdeb89fb1aadde0e76661914b6598aafe7c4"
     },
     {
-      "name": "SkippedProjectGateFollowupMerges",
+      "name": "ClosedOwnGateRetryMerges",
       "kind": "witness",
-      "says": "A follow-up can merge after an intentional project-gate skip when its current decision checks and independent scope verification succeed.",
-      "sha256": "sha256:2bd238d8971cc6fb826d04e99f309939f4bef180906106ff839cf46ea1985878",
-      "migrated_layout": "sha256:0a4cf1695069d0ee61052ccc55c22892093eae74765bbff69be5ff25b0e7a47c"
+      "says": "After an own-gate failed modeled draft closes and a writer retries, the replacement can build successfully and merge.",
+      "sha256": "sha256:8033af02b72832d1735640fcfba9c171b062fa6d6d21cafe87605a32130cbc65",
+      "layout": "sha256:8033af02b72832d1735640fcfba9c171b062fa6d6d21cafe87605a32130cbc65"
     },
     {
-      "name": "BlockedFollowupGetsNewAllowance",
+      "name": "ClosedOwnGateRetryFailsAgain",
       "kind": "witness",
-      "says": "With the corresponding Workflow retry accepted, a blocked follow-up can receive a renewed repair allowance.",
-      "sha256": "sha256:c7f20a31716d46caf9359a3f55baa95cbb215e6066dbfe393ad7017cf6a237a2",
-      "migrated_layout": "sha256:c7f20a31716d46caf9359a3f55baa95cbb215e6066dbfe393ad7017cf6a237a2"
+      "says": "After an own-gate failed modeled draft closes and a writer retries, the replacement can leave another own-gate failed draft.",
+      "sha256": "sha256:e1d110ffc4effb5852e637bb0d0ac158abe2aaa740e9e9dad80f47c823bbc42c",
+      "layout": "sha256:e1d110ffc4effb5852e637bb0d0ac158abe2aaa740e9e9dad80f47c823bbc42c"
     },
     {
-      "name": "ClosedFollowupKeepsHold",
+      "name": "ClosedOwnGateRetryStops",
       "kind": "witness",
-      "says": "A follow-up can close while retaining its human hold.",
-      "sha256": "sha256:78f9b9a8d67bd1a8d6965008cbe3d65380e9c4b9de60453738ec351f38f4f4ae",
-      "migrated_layout": "sha256:a384fdf3f5dec08671bc18336f31b34d672223cc418267d1f64fd34d72e21054"
+      "says": "After an own-gate failed modeled draft closes and a writer retries, the replacement can stop before opening a pull request.",
+      "sha256": "sha256:c879faeb5ad063b70be6ced885aa1e69b82261e346254eb698654d44ca387148",
+      "layout": "sha256:c879faeb5ad063b70be6ced885aa1e69b82261e346254eb698654d44ca387148"
     },
     {
-      "name": "AcceptedEffectFailurePreserved",
+      "name": "ClosedCIRetryMerges",
       "kind": "witness",
-      "says": "The protocol can preserve a failed effect outcome accepted by the amended Workflow.",
-      "sha256": "sha256:cbe594662a83c72abe4b5a58b56726fd7709153e5d8504edf93a9f20bf09ea93",
-      "migrated_layout": "sha256:cbe594662a83c72abe4b5a58b56726fd7709153e5d8504edf93a9f20bf09ea93"
+      "says": "After an own-gate failed modeled draft is watched, fails CI, closes and is retried, the replacement can build successfully and merge.",
+      "sha256": "sha256:448dabc457dfa6498541134bfcae7cbf506a5f0df8d43e169f4909c4d5bc22be",
+      "layout": "sha256:448dabc457dfa6498541134bfcae7cbf506a5f0df8d43e169f4909c4d5bc22be"
     },
     {
-      "name": "FollowupOpenUnmergedSource",
-      "kind": "bug",
-      "says": "The protocol opens a decision follow-up from a source that has not merged.",
-      "expect": "FollowupSourceAuthorized",
-      "sha256": "sha256:1720f103a76d2d5cbb65883e9ea6ee863e6add756080b733f3c5fce1f7075875",
-      "migrated_layout": "sha256:b279270b893ade6721dad0f92d3acc5a3026e368beee559779b6f190302a902d"
+      "name": "ClosedCIRetryFailsAgain",
+      "kind": "witness",
+      "says": "After an own-gate failed modeled draft is watched, fails CI, closes and is retried, the replacement can leave another failed draft.",
+      "sha256": "sha256:314a27445a9e52cca61ab4f9d77b813de06baec5e43faa758b6d089d15e81381",
+      "layout": "sha256:314a27445a9e52cca61ab4f9d77b813de06baec5e43faa758b6d089d15e81381"
     },
     {
-      "name": "FollowupOpenNonOwingSource",
-      "kind": "bug",
-      "says": "The protocol opens a decision follow-up from a merged source that owes no decision.",
-      "expect": "FollowupSourceAuthorized",
-      "sha256": "sha256:5d4804450d50aa6a95cb4265b35b04c34c27b7626cf2cdcb35d507638498ce0d",
-      "migrated_layout": "sha256:8a45faf21fb145adbf9e62c14893300c1242e3f7a787b099e852ebe1f9f4b618"
+      "name": "ClosedCIRetryStops",
+      "kind": "witness",
+      "says": "After an own-gate failed modeled draft is watched, fails CI, closes and is retried, the replacement can stop before opening a pull request.",
+      "sha256": "sha256:a1d7f54c80953bc5b6b9d4088bd15bc3c81461fd1d8a9c8bf898cb9478bffd95",
+      "layout": "sha256:a1d7f54c80953bc5b6b9d4088bd15bc3c81461fd1d8a9c8bf898cb9478bffd95"
     },
     {
-      "name": "FollowupOpenForgedAssociation",
-      "kind": "bug",
-      "says": "The protocol grants follow-up authority to a pull request with a forged source association.",
-      "expect": "FollowupAssociationAuthenticated",
-      "sha256": "sha256:6cebc750ccd4cc5b69b932f62a10ecc56397295f45856af13df74967de58518c",
-      "migrated_layout": "sha256:995db99da0aa5a5193cfbd1afd9d41f1de30e6c3e950aca5a6f1b73a71b60433"
+      "name": "PendingWatchAnsweredClosed",
+      "kind": "witness",
+      "says": "A retry posted while the modeled draft was open can be answered after closure without a build and with another retry required.",
+      "sha256": "sha256:cf4567a5d14ed2ee767ccae9f1fb4cf44cbf2bf8fbb9fc2ccc5ddfea6e05edc9",
+      "layout": "sha256:cf4567a5d14ed2ee767ccae9f1fb4cf44cbf2bf8fbb9fc2ccc5ddfea6e05edc9"
     },
     {
-      "name": "FollowupMergeBroaderScope",
-      "kind": "bug",
-      "says": "The factory merges a follow-up without independently verifying its narrow scope on the current head.",
-      "expect": "FollowupNarrowMerge",
-      "sha256": "sha256:ba3550ed9351bc7307ad96e8bb9d0367d36639e5d0079fddbbbfc0d7901dac41",
-      "migrated_layout": "sha256:eb0ae190f4113dfb2ead753e18b1655be78a26992cfef1f776f444d09e447811"
+      "name": "RetryPostedBeforeCloseReport",
+      "kind": "witness",
+      "says": "A retry posted after GitHub records the close can authorize rebuilding before the watcher has reported that close.",
+      "sha256": "sha256:d1f6bdc4bb1bffb5310027f26deb87899bae323318f3a7d09db214328a293658",
+      "layout": "sha256:d1f6bdc4bb1bffb5310027f26deb87899bae323318f3a7d09db214328a293658"
     },
     {
-      "name": "FollowupMergeStaleCI",
-      "kind": "bug",
-      "says": "The factory merges a follow-up using successful decision checks from an earlier head.",
-      "expect": "FollowupCurrentDecisionChecks",
-      "sha256": "sha256:2fad8ab083df5d74e8b3d9beabf84d742628013cb5d6f3066c078d4d1c15c34c",
-      "migrated_layout": "sha256:0ab011e68f081fab766bc437a6bb9845351188d30fb361c9adae89af2818fca4"
+      "name": "RetryPostedAfterCloseReport",
+      "kind": "witness",
+      "says": "A retry posted after GitHub records the close can authorize rebuilding after the watcher has reported that close.",
+      "sha256": "sha256:85c4aa8b540a488a1e0de002cba61aa472257a23b5b60d219f17920ffc576792",
+      "layout": "sha256:85c4aa8b540a488a1e0de002cba61aa472257a23b5b60d219f17920ffc576792"
     },
     {
-      "name": "FollowupMergeOldHead",
+      "name": "RetryWithoutWriteAccess",
       "kind": "bug",
-      "says": "The factory merges an earlier follow-up head despite acceptance and checks for the current head.",
-      "expect": "FollowupMergedCurrentHead",
-      "sha256": "sha256:0131c96a2b024f24a9f615e1027be36b15ca6645afbd72b759656ba46282e9b9",
-      "migrated_layout": "sha256:e40b957a2ace86ba2d70b2ec2d97895bf4ed57575a29e59f2a787f8e3a65adf8"
+      "says": "A bot or someone without repository write access posts an accepted modeled retry.",
+      "expect": "OnlyDirectorsDirect",
+      "sha256": "sha256:faed263f8516b2eb8c889be1699a4edf068c06ee31ebc3699fd854aab6c22534",
+      "layout": "sha256:7bee052fac24854238e81bc2b6dd81791a3afe107f11afee1ca2894fafef9fbe",
+      "code_behavior": "hypothetical"
     },
     {
-      "name": "FollowupRetryUnauthorized",
+      "name": "RebuildWithoutEligibleClose",
       "kind": "bug",
-      "says": "The protocol accepts a follow-up retry or resume from a bot, a non-writer or an unauthenticated requester.",
-      "expect": "FollowupCommandsAuthorized",
-      "sha256": "sha256:5e0917f3ef67c03a88ca01d09a9728aba6a2b139f056cfc674d4f13f25d77951",
-      "migrated_layout": "sha256:e0a48231cf78a20842b4fe42d8eb25d9a53dea0434adcde4be8651638991ca51"
+      "says": "The new modeled rebuild path replaces a draft without an eligible human close.",
+      "expect": "ClosedRebuildAuthorized",
+      "sha256": "sha256:b2b0c3febf689a6b364e9f442b58e010d8bfe1d0939dd4b70c35d25d757ce0e8",
+      "layout": "sha256:4cc66a14fd075c8552571e436473bc0230766e36f7aa9a8e88e16dd09db8930b",
+      "code_behavior": "hypothetical"
     },
     {
-      "name": "FollowupApplyStaleAcceptance",
+      "name": "CloseAloneRebuilds",
       "kind": "bug",
-      "says": "The protocol applies Workflow acceptance for an earlier request context after the follow-up head has changed.",
-      "expect": "FollowupCoreAccepted",
-      "sha256": "sha256:4d6a6b1e482470d8d187cb8f0d1d93c91ad2d943cd4bf5dd79419ca667621d6b",
-      "migrated_layout": "sha256:2e8df5f771be774a8ada2b1eb211f9a071743b606b4cf23ac7f41d017926bce5"
+      "says": "A human close alone rebuilds the modeled draft without a subsequent retry.",
+      "expect": "ClosedRebuildAuthorized",
+      "sha256": "sha256:9a269649394046b22d755a08f8bfafef270b0eaa5bc0b7063f04250c7d5f5cc4",
+      "layout": "sha256:cf3e94271a530b23b34c42966c9d0211ac21970de276b2f0d9fe38bbc16c4e59",
+      "code_behavior": "hypothetical"
     },
     {
-      "name": "FollowupMergeWithoutGraphCheck",
+      "name": "PrecloseRetryRebuilds",
       "kind": "bug",
-      "says": "The factory treats an intentional project-gate skip as permission to merge despite a failed current decision graph check.",
-      "expect": "FollowupCurrentDecisionChecks",
-      "sha256": "sha256:54ed46f38bc89ac9c6f18f54b17771398475f49a26110a40a52db0cd0f7471f7",
-      "migrated_layout": "sha256:116b4eb65cb958b424837898e545d1db8f54c71fceb1435a602054977bb7e84d"
+      "says": "A retry posted while the draft was open is used to rebuild after the draft closes.",
+      "expect": "ClosedRebuildAuthorized",
+      "sha256": "sha256:94f480b9e487984c8f02a14ddec3649b2e9dbf386937f251877a5e41feb9c8ae",
+      "layout": "sha256:977a19aa6e7e41dfc2696a9e51ef4c9e47136774b97de0c671bf469106bd833a",
+      "code_behavior": "hypothetical"
     },
     {
-      "name": "FollowupResumeReplacesPR",
+      "name": "RebuildMergedWork",
       "kind": "bug",
-      "says": "The protocol resumes a closed follow-up by replacing its pull request.",
-      "expect": "FollowupStableIdentity",
-      "sha256": "sha256:c26eaee18ee2f5835102ea4337cae181b761e2d82777172e01968452a01690aa",
-      "migrated_layout": "sha256:2b1d7ddd7ae3b0520d0461abab44197ec3de6f6604c84666e0c32ba1a99a31d1"
+      "says": "The modeled rebuild path replaces already merged work.",
+      "expect": "ClosedRebuildAuthorized",
+      "sha256": "sha256:ef5430efd306f0c3b9980f03b5c24c0c20a145ba0df9656a78f195cd1cdfe217",
+      "layout": "sha256:7ec0b54455a5b1634d26f4188962aa5685cdfcff017fa7c91cb95a1697c328cb",
+      "code_behavior": "hypothetical"
     },
     {
-      "name": "FollowupChangesEffectOutcome",
+      "name": "ClosedRebuildKeepsEvidence",
       "kind": "bug",
-      "says": "The protocol changes the effect outcome of an accepted Workflow step.",
-      "expect": "FollowupCoreAccepted",
-      "sha256": "sha256:dd8f9f4a5d94f111d642389882d343a0bffa91b9822f1f383490af54bcf30f7d",
-      "migrated_layout": "sha256:89cf4b2154a8c9b64f0ff11d8f19f99ed16bfc5a1ef7dfbdaf9375a29c5243db"
+      "says": "A closed-draft rebuild retains the retired pull request head, CI, lock, scope or merge evidence.",
+      "expect": "BuildStartsClean",
+      "sha256": "sha256:db094c389aac926a1afe2c6ce06fa79ed1d2675e72bf1cfb9fa9533bcb0355dc",
+      "layout": "sha256:998fdf898c5a40cf395faeb8626bf1d2aa901b487e9a227e347aff09ee92e06d",
+      "code_behavior": "hypothetical"
+    },
+    {
+      "name": "RebuildDifferentStatements",
+      "kind": "bug",
+      "says": "A closed-draft rebuild substitutes different statements for the original ratified proposal.",
+      "expect": "ClosedRebuildKeepsRatification",
+      "sha256": "sha256:ff73873f1131672f120524f919a97a0051b8e0d3468d425f9641d05ec9663d57",
+      "layout": "sha256:2b83546c6918d7e83474eb2368ffc5dd97936aae02a5672f1174bec4c080117d",
+      "code_behavior": "hypothetical"
+    },
+    {
+      "name": "RetrySurvivesNewDraft",
+      "kind": "bug",
+      "says": "A pending retry is carried into a new draft instead of being consumed with its eligible build.",
+      "expect": "RetryAttachedToDraft",
+      "sha256": "sha256:6ed64be7c4d5c2bed063d5eb2d38c565f147def6cb20b5bca6b48e217d724adc",
+      "layout": "sha256:f24ebac2ce22b6764555fe31b470608244c900e8e8b1314a2f36c1d7b2eaab3b",
+      "code_behavior": "hypothetical"
+    },
+    {
+      "name": "RetryFollowsClose",
+      "kind": "property",
+      "says": "A retry counts as a rebuild only when it was posted after GitHub recorded the modeled draft's close, and a watch still waiting when the draft closes is answered with another retry required, never with a rebuild or an ordinary watch.",
+      "sha256": "sha256:3992190c977825fca6856ca332701f0e631df84e3e0b97b98a9eb5753df7999b",
+      "layout": "sha256:e95395abfc269c57adf3cec8e7a3676934e81b26df8792524047d17a0b2d61d1"
+    },
+    {
+      "name": "RebuildOpenModeledDraft",
+      "kind": "bug",
+      "says": "A writer's retry replaces an open modeled draft through a plan's Rebuild, instead of watching it.",
+      "expect": "RebuildsOwnFailures",
+      "sha256": "sha256:8497fa330ccf309e291904f3f3266bc5634f00cc502d251dce9b1c91dc7543b5",
+      "layout": "sha256:41668fc3d3a46c0e791c4ae23ee037a1f200389ba028879d4d90b1a6dc9955ac",
+      "code_behavior": "hypothetical"
+    },
+    {
+      "name": "CloseTurnsWatchIntoRebuild",
+      "kind": "bug",
+      "says": "A retry posted while the modeled draft was open becomes a rebuild when the draft closes.",
+      "expect": "RetryFollowsClose",
+      "sha256": "sha256:96fdc52a0d0447817a6738c9fbb61d457d6529c3a5eab2bf47b12d3b81369903",
+      "layout": "sha256:ea28e309cda9baf6fa0054910eae4f7de673180168b7556fa52a6c9490739b20",
+      "code_behavior": "hypothetical"
+    },
+    {
+      "name": "ClosedWatchAnsweredAsOpen",
+      "kind": "bug",
+      "says": "A watch still waiting when its draft closes is answered as a watch of an open pull request, without saying another retry is needed.",
+      "expect": "RetryFollowsClose",
+      "sha256": "sha256:7a05738cd1c1a8962d7e603a1e884d184d338d8518774a7b7c2a72afcafbe728",
+      "layout": "sha256:b7fdd5bc87c2bd0402d628759c238d3c7be3ef349844804caf358f3949e56555",
+      "code_behavior": "hypothetical"
+    },
+    {
+      "name": "OpenRetryCountsAsRebuild",
+      "kind": "bug",
+      "says": "A retry posted while the modeled draft is open counts as a rebuild.",
+      "expect": "RetryFollowsClose",
+      "sha256": "sha256:5279e1a2bd439c2b98ff3827a8f61a9b1f6b9571e94dba8b18d4c5d507e26f5b",
+      "layout": "sha256:fd7cd3c51ae49f58aad09291f997298eb18f71b29ccd936d0f769fac03167660",
+      "code_behavior": "hypothetical"
     }
   ]
 }

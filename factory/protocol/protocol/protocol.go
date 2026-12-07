@@ -61,6 +61,26 @@ const (
 	FailUnmergeable = 5
 )
 
+// Provenance and pending command for the current modeled failed draft.
+const (
+	OriginNone = 0
+	OriginGate = 1
+	OriginCI   = 2
+)
+
+const (
+	IntentNone    = 0
+	IntentWatch   = 1
+	IntentRebuild = 2
+	IntentAgain   = 3
+)
+
+// Closed rebuild reasons extend the existing rebuild outcome marker.
+const (
+	RebuiltClosedGate = 6
+	RebuiltClosedCI   = 7
+)
+
 // MaxStops is how many builds of an issue may stop partway before the
 // factory refuses another.
 const MaxStops = 2
@@ -97,9 +117,13 @@ type Draft struct {
 // drafted again, someone pushes to its pull request or the base branch's
 // lock moves: only the model's RebuildsOwnFailures and its witnesses read it.
 type Issue struct {
-	// FollowupPR freezes the merged source while its separate follow-up is active.
-	// Its zero value preserves the existing ordinary watcher API.
-	FollowupPR   int
+	// ModeledProposal is configuration, not a bound. NoP keeps the ordinary
+	// plan API; a modeled caller supplies its proposal identity before use.
+	ModeledProposal int
+	// Provenance is retired with this draft, including on someone else's merge.
+	DraftOrigin  int
+	GitHubClosed bool
+	RetryIntent  int
 	Kind         int
 	Open         []bool
 	NOpen        int
@@ -122,7 +146,7 @@ type Issue struct {
 
 // NewIssue is an issue with no post yet, among the given number of questions.
 // @ requires 0 <= questions
-// @ ensures acc(&i.FollowupPR)
+// @ ensures acc(&i.ModeledProposal) && acc(&i.DraftOrigin) && acc(&i.GitHubClosed) && acc(&i.RetryIntent)
 // @ ensures acc(&i.Kind) && acc(&i.Open) && acc(&i.NOpen) && acc(&i.Proposal) && acc(&i.Amends) && acc(&i.Base)
 // @ ensures acc(&i.Ratified) && acc(&i.RatifiedBase) && acc(&i.Head) && acc(&i.HeadGate) && acc(&i.PrLock) && acc(&i.Scope)
 // @ ensures acc(&i.MergedBy) && acc(&i.MergedHead) && acc(&i.DirectedBy) && acc(&i.Stops) && acc(&i.Failure) && acc(&i.RebuiltAfter)
@@ -133,7 +157,7 @@ type Issue struct {
 // @ ensures i.Ratified == NoP && i.RatifiedBase == NoP && i.Head == NoHead && i.HeadGate == GateNone
 // @ ensures i.PrLock == NoP && i.Scope == ScopeOne && i.MergedBy == Nobody && i.MergedHead == NoHead
 // @ ensures i.DirectedBy == NoActor && i.Stops == 0 && i.Failure == FailNone && i.RebuiltAfter == FailNone
-// @ ensures i.FollowupPR == 0
+// @ ensures i.ModeledProposal == NoP && i.DraftOrigin == OriginNone && !i.GitHubClosed && i.RetryIntent == IntentNone
 func NewIssue(questions int) (i *Issue) {
 	i = &Issue{
 		Kind:         KindNone,
@@ -160,14 +184,14 @@ func NewIssue(questions int) (i *Issue) {
 
 // postDraft makes draft d the issue's latest post, against the base branch's
 // current lock, and forgets any pull request. The issue takes d's questions.
-// @ requires acc(&i.FollowupPR)
+// @ requires acc(&i.ModeledProposal) && acc(&i.DraftOrigin) && acc(&i.GitHubClosed) && acc(&i.RetryIntent)
 // @ requires acc(&i.Kind) && acc(&i.Open) && acc(&i.NOpen) && acc(&i.Proposal) && acc(&i.Amends) && acc(&i.Base)
 // @ requires acc(&i.Ratified) && acc(&i.RatifiedBase) && acc(&i.Head) && acc(&i.HeadGate) && acc(&i.PrLock) && acc(&i.Scope)
 // @ requires acc(&i.MergedBy) && acc(&i.MergedHead) && acc(&i.DirectedBy) && acc(&i.Stops) && acc(&i.Failure) && acc(&i.RebuiltAfter)
 // @ requires forall j int :: { &i.Open[j] } 0 <= j && j < len(i.Open) ==> acc(&i.Open[j])
 // @ requires len(d.Open) == len(i.Open)
 // @ requires forall j int :: { &d.Open[j] } 0 <= j && j < len(d.Open) ==> acc(&d.Open[j])
-// @ ensures acc(&i.FollowupPR)
+// @ ensures acc(&i.ModeledProposal) && acc(&i.DraftOrigin) && acc(&i.GitHubClosed) && acc(&i.RetryIntent)
 // @ ensures acc(&i.Kind) && acc(&i.Open) && acc(&i.NOpen) && acc(&i.Proposal) && acc(&i.Amends) && acc(&i.Base)
 // @ ensures acc(&i.Ratified) && acc(&i.RatifiedBase) && acc(&i.Head) && acc(&i.HeadGate) && acc(&i.PrLock) && acc(&i.Scope)
 // @ ensures acc(&i.MergedBy) && acc(&i.MergedHead) && acc(&i.DirectedBy) && acc(&i.Stops) && acc(&i.Failure) && acc(&i.RebuiltAfter)
@@ -181,7 +205,9 @@ func NewIssue(questions int) (i *Issue) {
 // @ ensures i.PrLock == NoP && i.Scope == ScopeOne && i.MergedBy == Nobody && i.MergedHead == NoHead
 // @ ensures i.Failure == FailNone && i.RebuiltAfter == FailNone
 // @ ensures i.Base == old(i.Base) && i.DirectedBy == old(i.DirectedBy) && i.Stops == old(i.Stops)
-// @ ensures i.FollowupPR == old(i.FollowupPR)
+// @ ensures i.ModeledProposal == old(i.ModeledProposal)
+// @ ensures !i.GitHubClosed && i.RetryIntent == IntentNone
+// @ ensures i.DraftOrigin == OriginNone
 func (i *Issue) postDraft(d Draft) {
 	i.Kind = d.Kind
 	i.Open = d.Open
@@ -202,25 +228,28 @@ func (i *Issue) postDraft(d Draft) {
 	i.MergedHead = NoHead
 	i.Failure = FailNone
 	i.RebuiltAfter = FailNone
+	i.DraftOrigin = OriginNone
+	i.GitHubClosed = false
+	i.RetryIntent = IntentNone
 }
 
 // Solve takes the issue at a director's word and posts draft d. It runs when
 // there's no post yet, the factory is stuck, the issue is unsupported, the
 // pull request was closed, or a build stopped.
-// @ requires acc(&i.FollowupPR)
+// @ requires acc(&i.ModeledProposal) && acc(&i.DraftOrigin) && acc(&i.GitHubClosed) && acc(&i.RetryIntent)
 // @ requires acc(&i.Kind) && acc(&i.Open) && acc(&i.NOpen) && acc(&i.Proposal) && acc(&i.Amends) && acc(&i.Base)
 // @ requires acc(&i.Ratified) && acc(&i.RatifiedBase) && acc(&i.Head) && acc(&i.HeadGate) && acc(&i.PrLock) && acc(&i.Scope)
 // @ requires acc(&i.MergedBy) && acc(&i.MergedHead) && acc(&i.DirectedBy) && acc(&i.Stops) && acc(&i.Failure) && acc(&i.RebuiltAfter)
 // @ requires forall j int :: { &i.Open[j] } 0 <= j && j < len(i.Open) ==> acc(&i.Open[j])
 // @ requires len(d.Open) == len(i.Open)
 // @ requires forall j int :: { &d.Open[j] } 0 <= j && j < len(d.Open) ==> acc(&d.Open[j])
-// @ ensures acc(&i.FollowupPR)
+// @ ensures acc(&i.ModeledProposal) && acc(&i.DraftOrigin) && acc(&i.GitHubClosed) && acc(&i.RetryIntent)
 // @ ensures acc(&i.Kind) && acc(&i.Open) && acc(&i.NOpen) && acc(&i.Proposal) && acc(&i.Amends) && acc(&i.Base)
 // @ ensures acc(&i.Ratified) && acc(&i.RatifiedBase) && acc(&i.Head) && acc(&i.HeadGate) && acc(&i.PrLock) && acc(&i.Scope)
 // @ ensures acc(&i.MergedBy) && acc(&i.MergedHead) && acc(&i.DirectedBy) && acc(&i.Stops) && acc(&i.Failure) && acc(&i.RebuiltAfter)
 // @ ensures len(i.Open) == old(len(i.Open))
 // @ ensures forall j int :: { &i.Open[j] } 0 <= j && j < len(i.Open) ==> acc(&i.Open[j])
-// @ ensures ok == (old(i.FollowupPR) == 0 && (a.Director() && (old(i.Kind) == KindNone || old(i.Kind) == KindStuck || old(i.Kind) == KindUnsupported || old(i.Kind) == KindClosed || (old(i.Kind) == KindFailed && old(i.Head) == NoHead))))
+// @ ensures ok == (a.Director() && (old(i.Kind) == KindNone || old(i.Kind) == KindStuck || old(i.Kind) == KindUnsupported || old(i.Kind) == KindClosed || (old(i.Kind) == KindFailed && old(i.Head) == NoHead)))
 // @ ensures !ok ==> forall j int :: { i.Open[j] } 0 <= j && j < len(i.Open) ==> i.Open[j] == old(i.Open[j])
 // @ ensures !ok ==> i.Kind == old(i.Kind) && i.NOpen == old(i.NOpen) && i.Proposal == old(i.Proposal) && i.Amends == old(i.Amends)
 // @ ensures !ok ==> i.Ratified == old(i.Ratified) && i.RatifiedBase == old(i.RatifiedBase) && i.Head == old(i.Head) && i.HeadGate == old(i.HeadGate)
@@ -234,11 +263,11 @@ func (i *Issue) postDraft(d Draft) {
 // @ ensures ok ==> i.PrLock == NoP && i.Scope == ScopeOne && i.MergedBy == Nobody && i.MergedHead == NoHead
 // @ ensures ok ==> i.Failure == FailNone && i.RebuiltAfter == FailNone
 // @ ensures i.Base == old(i.Base) && i.Stops == old(i.Stops)
-// @ ensures i.FollowupPR == old(i.FollowupPR)
+// @ ensures i.ModeledProposal == old(i.ModeledProposal)
+// @ ensures ok ==> !i.GitHubClosed && i.RetryIntent == IntentNone
+// @ ensures ok ==> i.DraftOrigin == OriginNone
+// @ ensures !ok ==> i.DraftOrigin == old(i.DraftOrigin) && i.GitHubClosed == old(i.GitHubClosed) && i.RetryIntent == old(i.RetryIntent)
 func (i *Issue) Solve(a Actor, d Draft) (ok bool) {
-	if i.FollowupPR != 0 {
-		return false
-	}
 	if !a.Director() {
 		return false
 	}
@@ -254,20 +283,20 @@ func (i *Issue) Solve(a Actor, d Draft) (ok bool) {
 // director's word. It runs when the factory asked, proposed, got stuck or
 // found the issue unsupported, the pull request was closed, or a build
 // stopped.
-// @ requires acc(&i.FollowupPR)
+// @ requires acc(&i.ModeledProposal) && acc(&i.DraftOrigin) && acc(&i.GitHubClosed) && acc(&i.RetryIntent)
 // @ requires acc(&i.Kind) && acc(&i.Open) && acc(&i.NOpen) && acc(&i.Proposal) && acc(&i.Amends) && acc(&i.Base)
 // @ requires acc(&i.Ratified) && acc(&i.RatifiedBase) && acc(&i.Head) && acc(&i.HeadGate) && acc(&i.PrLock) && acc(&i.Scope)
 // @ requires acc(&i.MergedBy) && acc(&i.MergedHead) && acc(&i.DirectedBy) && acc(&i.Stops) && acc(&i.Failure) && acc(&i.RebuiltAfter)
 // @ requires forall j int :: { &i.Open[j] } 0 <= j && j < len(i.Open) ==> acc(&i.Open[j])
 // @ requires len(d.Open) == len(i.Open)
 // @ requires forall j int :: { &d.Open[j] } 0 <= j && j < len(d.Open) ==> acc(&d.Open[j])
-// @ ensures acc(&i.FollowupPR)
+// @ ensures acc(&i.ModeledProposal) && acc(&i.DraftOrigin) && acc(&i.GitHubClosed) && acc(&i.RetryIntent)
 // @ ensures acc(&i.Kind) && acc(&i.Open) && acc(&i.NOpen) && acc(&i.Proposal) && acc(&i.Amends) && acc(&i.Base)
 // @ ensures acc(&i.Ratified) && acc(&i.RatifiedBase) && acc(&i.Head) && acc(&i.HeadGate) && acc(&i.PrLock) && acc(&i.Scope)
 // @ ensures acc(&i.MergedBy) && acc(&i.MergedHead) && acc(&i.DirectedBy) && acc(&i.Stops) && acc(&i.Failure) && acc(&i.RebuiltAfter)
 // @ ensures len(i.Open) == old(len(i.Open))
 // @ ensures forall j int :: { &i.Open[j] } 0 <= j && j < len(i.Open) ==> acc(&i.Open[j])
-// @ ensures ok == (old(i.FollowupPR) == 0 && (a.Director() && (old(i.Kind) == KindAsked || old(i.Kind) == KindProposed || old(i.Kind) == KindStuck || old(i.Kind) == KindUnsupported || old(i.Kind) == KindClosed || (old(i.Kind) == KindFailed && old(i.Head) == NoHead))))
+// @ ensures ok == (a.Director() && (old(i.Kind) == KindAsked || old(i.Kind) == KindProposed || old(i.Kind) == KindStuck || old(i.Kind) == KindUnsupported || old(i.Kind) == KindClosed || (old(i.Kind) == KindFailed && old(i.Head) == NoHead)))
 // @ ensures !ok ==> forall j int :: { i.Open[j] } 0 <= j && j < len(i.Open) ==> i.Open[j] == old(i.Open[j])
 // @ ensures !ok ==> i.Kind == old(i.Kind) && i.NOpen == old(i.NOpen) && i.Proposal == old(i.Proposal) && i.Amends == old(i.Amends)
 // @ ensures !ok ==> i.Ratified == old(i.Ratified) && i.RatifiedBase == old(i.RatifiedBase) && i.Head == old(i.Head) && i.HeadGate == old(i.HeadGate)
@@ -281,11 +310,11 @@ func (i *Issue) Solve(a Actor, d Draft) (ok bool) {
 // @ ensures ok ==> i.PrLock == NoP && i.Scope == ScopeOne && i.MergedBy == Nobody && i.MergedHead == NoHead
 // @ ensures ok ==> i.Failure == FailNone && i.RebuiltAfter == FailNone
 // @ ensures i.Base == old(i.Base) && i.Stops == old(i.Stops)
-// @ ensures i.FollowupPR == old(i.FollowupPR)
+// @ ensures i.ModeledProposal == old(i.ModeledProposal)
+// @ ensures ok ==> !i.GitHubClosed && i.RetryIntent == IntentNone
+// @ ensures ok ==> i.DraftOrigin == OriginNone
+// @ ensures !ok ==> i.DraftOrigin == old(i.DraftOrigin) && i.GitHubClosed == old(i.GitHubClosed) && i.RetryIntent == old(i.RetryIntent)
 func (i *Issue) Revise(a Actor, d Draft) (ok bool) {
-	if i.FollowupPR != 0 {
-		return false
-	}
 	if !a.Director() {
 		return false
 	}
@@ -299,7 +328,7 @@ func (i *Issue) Revise(a Actor, d Draft) (ok bool) {
 
 // Choose answers open question q at a director's word. Answering the last
 // open question posts draft d; otherwise d is unused.
-// @ requires acc(&i.FollowupPR)
+// @ requires acc(&i.ModeledProposal) && acc(&i.DraftOrigin) && acc(&i.GitHubClosed) && acc(&i.RetryIntent)
 // @ requires acc(&i.Kind) && acc(&i.Open) && acc(&i.NOpen) && acc(&i.Proposal) && acc(&i.Amends) && acc(&i.Base)
 // @ requires acc(&i.Ratified) && acc(&i.RatifiedBase) && acc(&i.Head) && acc(&i.HeadGate) && acc(&i.PrLock) && acc(&i.Scope)
 // @ requires acc(&i.MergedBy) && acc(&i.MergedHead) && acc(&i.DirectedBy) && acc(&i.Stops) && acc(&i.Failure) && acc(&i.RebuiltAfter)
@@ -307,13 +336,13 @@ func (i *Issue) Revise(a Actor, d Draft) (ok bool) {
 // @ requires 0 <= q && q < len(i.Open)
 // @ requires len(d.Open) == len(i.Open)
 // @ requires forall j int :: { &d.Open[j] } 0 <= j && j < len(d.Open) ==> acc(&d.Open[j])
-// @ ensures acc(&i.FollowupPR)
+// @ ensures acc(&i.ModeledProposal) && acc(&i.DraftOrigin) && acc(&i.GitHubClosed) && acc(&i.RetryIntent)
 // @ ensures acc(&i.Kind) && acc(&i.Open) && acc(&i.NOpen) && acc(&i.Proposal) && acc(&i.Amends) && acc(&i.Base)
 // @ ensures acc(&i.Ratified) && acc(&i.RatifiedBase) && acc(&i.Head) && acc(&i.HeadGate) && acc(&i.PrLock) && acc(&i.Scope)
 // @ ensures acc(&i.MergedBy) && acc(&i.MergedHead) && acc(&i.DirectedBy) && acc(&i.Stops) && acc(&i.Failure) && acc(&i.RebuiltAfter)
 // @ ensures len(i.Open) == old(len(i.Open))
 // @ ensures forall j int :: { &i.Open[j] } 0 <= j && j < len(i.Open) ==> acc(&i.Open[j])
-// @ ensures ok == (old(i.FollowupPR) == 0 && (a.Director() && old(i.Kind) == KindAsked && old(i.Open[q])))
+// @ ensures ok == (a.Director() && old(i.Kind) == KindAsked && old(i.Open[q]))
 // @ ensures !ok ==> forall j int :: { i.Open[j] } 0 <= j && j < len(i.Open) ==> i.Open[j] == old(i.Open[j])
 // @ ensures !ok ==> i.Kind == old(i.Kind) && i.NOpen == old(i.NOpen) && i.Proposal == old(i.Proposal) && i.Amends == old(i.Amends)
 // @ ensures !ok ==> i.Ratified == old(i.Ratified) && i.RatifiedBase == old(i.RatifiedBase) && i.Head == old(i.Head) && i.HeadGate == old(i.HeadGate)
@@ -334,11 +363,11 @@ func (i *Issue) Revise(a Actor, d Draft) (ok bool) {
 // @ ensures ok && old(i.NOpen) <= 1 ==> i.PrLock == NoP && i.Scope == ScopeOne && i.MergedBy == Nobody && i.MergedHead == NoHead
 // @ ensures ok && old(i.NOpen) <= 1 ==> i.Failure == FailNone && i.RebuiltAfter == FailNone
 // @ ensures i.Base == old(i.Base) && i.Stops == old(i.Stops)
-// @ ensures i.FollowupPR == old(i.FollowupPR)
+// @ ensures i.ModeledProposal == old(i.ModeledProposal)
+// @ ensures ok && old(i.NOpen) <= 1 ==> !i.GitHubClosed && i.RetryIntent == IntentNone
+// @ ensures ok && old(i.NOpen) <= 1 ==> i.DraftOrigin == OriginNone
+// @ ensures !ok || old(i.NOpen) > 1 ==> i.DraftOrigin == old(i.DraftOrigin) && i.GitHubClosed == old(i.GitHubClosed) && i.RetryIntent == old(i.RetryIntent)
 func (i *Issue) Choose(a Actor, q int, d Draft) (ok bool) {
-	if i.FollowupPR != 0 {
-		return false
-	}
 	if !a.Director() || i.Kind != KindAsked || !i.Open[q] {
 		return false
 	}
@@ -355,30 +384,28 @@ func (i *Issue) Choose(a Actor, q int, d Draft) (ok bool) {
 // Ratify ratifies proposal p at a director's word. It runs only when p is
 // the current proposal, no question is open, and the base branch still holds
 // the lock p amends.
-// @ requires acc(&i.FollowupPR)
+// @ requires acc(&i.ModeledProposal) && acc(&i.DraftOrigin) && acc(&i.GitHubClosed) && acc(&i.RetryIntent)
 // @ requires acc(&i.Kind) && acc(&i.Open) && acc(&i.NOpen) && acc(&i.Proposal) && acc(&i.Amends) && acc(&i.Base)
 // @ requires acc(&i.Ratified) && acc(&i.RatifiedBase) && acc(&i.Head) && acc(&i.HeadGate) && acc(&i.PrLock) && acc(&i.Scope)
 // @ requires acc(&i.MergedBy) && acc(&i.MergedHead) && acc(&i.DirectedBy) && acc(&i.Stops) && acc(&i.Failure) && acc(&i.RebuiltAfter)
 // @ requires forall j int :: { &i.Open[j] } 0 <= j && j < len(i.Open) ==> acc(&i.Open[j])
-// @ ensures acc(&i.FollowupPR)
+// @ ensures acc(&i.ModeledProposal) && acc(&i.DraftOrigin) && acc(&i.GitHubClosed) && acc(&i.RetryIntent)
 // @ ensures acc(&i.Kind) && acc(&i.Open) && acc(&i.NOpen) && acc(&i.Proposal) && acc(&i.Amends) && acc(&i.Base)
 // @ ensures acc(&i.Ratified) && acc(&i.RatifiedBase) && acc(&i.Head) && acc(&i.HeadGate) && acc(&i.PrLock) && acc(&i.Scope)
 // @ ensures acc(&i.MergedBy) && acc(&i.MergedHead) && acc(&i.DirectedBy) && acc(&i.Stops) && acc(&i.Failure) && acc(&i.RebuiltAfter)
 // @ ensures len(i.Open) == old(len(i.Open))
 // @ ensures forall j int :: { &i.Open[j] } 0 <= j && j < len(i.Open) ==> acc(&i.Open[j])
 // @ ensures forall j int :: { i.Open[j] } 0 <= j && j < len(i.Open) ==> i.Open[j] == old(i.Open[j])
-// @ ensures ok == (old(i.FollowupPR) == 0 && (a.Director() && old(i.Kind) == KindProposed && old(i.NOpen) == 0 && p == old(i.Proposal) && old(i.Base) == old(i.Amends)))
+// @ ensures ok == (a.Director() && old(i.Kind) == KindProposed && old(i.NOpen) == 0 && p == old(i.Proposal) && old(i.Base) == old(i.Amends))
 // @ ensures ok ==> i.Kind == KindRatified && i.Ratified == p && i.RatifiedBase == old(i.Base) && i.DirectedBy == a.ID
 // @ ensures !ok ==> i.Kind == old(i.Kind) && i.Ratified == old(i.Ratified) && i.RatifiedBase == old(i.RatifiedBase) && i.DirectedBy == old(i.DirectedBy)
 // @ ensures i.NOpen == old(i.NOpen) && i.Proposal == old(i.Proposal) && i.Amends == old(i.Amends) && i.Base == old(i.Base)
 // @ ensures i.Head == old(i.Head) && i.HeadGate == old(i.HeadGate) && i.PrLock == old(i.PrLock) && i.Scope == old(i.Scope)
 // @ ensures i.MergedBy == old(i.MergedBy) && i.MergedHead == old(i.MergedHead) && i.Stops == old(i.Stops) && i.Failure == old(i.Failure)
 // @ ensures i.RebuiltAfter == old(i.RebuiltAfter)
-// @ ensures i.FollowupPR == old(i.FollowupPR)
+// @ ensures i.ModeledProposal == old(i.ModeledProposal)
+// @ ensures i.DraftOrigin == old(i.DraftOrigin) && i.GitHubClosed == old(i.GitHubClosed) && i.RetryIntent == old(i.RetryIntent)
 func (i *Issue) Ratify(a Actor, p int) (ok bool) {
-	if i.FollowupPR != 0 {
-		return false
-	}
 	if !a.Director() || i.Kind != KindProposed || i.NOpen != 0 || p != i.Proposal || i.Base != i.Amends {
 		return false
 	}
@@ -391,31 +418,31 @@ func (i *Issue) Ratify(a Actor, p int) (ok bool) {
 
 // Build builds the ratified proposal and opens a pull request at head h,
 // unless builds have already stopped partway MaxStops times.
-// @ requires acc(&i.FollowupPR)
+// @ requires acc(&i.ModeledProposal) && acc(&i.DraftOrigin) && acc(&i.GitHubClosed) && acc(&i.RetryIntent)
 // @ requires acc(&i.Kind) && acc(&i.Open) && acc(&i.NOpen) && acc(&i.Proposal) && acc(&i.Amends) && acc(&i.Base)
 // @ requires acc(&i.Ratified) && acc(&i.RatifiedBase) && acc(&i.Head) && acc(&i.HeadGate) && acc(&i.PrLock) && acc(&i.Scope)
 // @ requires acc(&i.MergedBy) && acc(&i.MergedHead) && acc(&i.DirectedBy) && acc(&i.Stops) && acc(&i.Failure) && acc(&i.RebuiltAfter)
 // @ requires forall j int :: { &i.Open[j] } 0 <= j && j < len(i.Open) ==> acc(&i.Open[j])
 // @ requires h != NoHead
-// @ ensures acc(&i.FollowupPR)
+// @ ensures acc(&i.ModeledProposal) && acc(&i.DraftOrigin) && acc(&i.GitHubClosed) && acc(&i.RetryIntent)
 // @ ensures acc(&i.Kind) && acc(&i.Open) && acc(&i.NOpen) && acc(&i.Proposal) && acc(&i.Amends) && acc(&i.Base)
 // @ ensures acc(&i.Ratified) && acc(&i.RatifiedBase) && acc(&i.Head) && acc(&i.HeadGate) && acc(&i.PrLock) && acc(&i.Scope)
 // @ ensures acc(&i.MergedBy) && acc(&i.MergedHead) && acc(&i.DirectedBy) && acc(&i.Stops) && acc(&i.Failure) && acc(&i.RebuiltAfter)
 // @ ensures len(i.Open) == old(len(i.Open))
 // @ ensures forall j int :: { &i.Open[j] } 0 <= j && j < len(i.Open) ==> acc(&i.Open[j])
 // @ ensures forall j int :: { i.Open[j] } 0 <= j && j < len(i.Open) ==> i.Open[j] == old(i.Open[j])
-// @ ensures ok == (old(i.FollowupPR) == 0 && (old(i.Kind) == KindRatified && old(i.Stops) < MaxStops))
+// @ ensures ok == (old(i.Kind) == KindRatified && old(i.Stops) < MaxStops)
 // @ ensures ok ==> i.Kind == KindPROpen && i.Head == h && i.HeadGate == GatePending && i.PrLock == old(i.Ratified) && i.Scope == ScopeOne
 // @ ensures !ok ==> i.Kind == old(i.Kind) && i.Head == old(i.Head) && i.HeadGate == old(i.HeadGate) && i.PrLock == old(i.PrLock) && i.Scope == old(i.Scope)
 // @ ensures i.NOpen == old(i.NOpen) && i.Proposal == old(i.Proposal) && i.Amends == old(i.Amends) && i.Base == old(i.Base)
 // @ ensures i.Ratified == old(i.Ratified) && i.RatifiedBase == old(i.RatifiedBase) && i.MergedBy == old(i.MergedBy) && i.MergedHead == old(i.MergedHead)
 // @ ensures i.DirectedBy == old(i.DirectedBy) && i.Stops == old(i.Stops) && i.Failure == old(i.Failure)
 // @ ensures i.RebuiltAfter == old(i.RebuiltAfter)
-// @ ensures i.FollowupPR == old(i.FollowupPR)
+// @ ensures i.ModeledProposal == old(i.ModeledProposal)
+// @ ensures ok ==> !i.GitHubClosed && i.RetryIntent == IntentNone
+// @ ensures ok ==> i.DraftOrigin == OriginNone
+// @ ensures !ok ==> i.DraftOrigin == old(i.DraftOrigin) && i.GitHubClosed == old(i.GitHubClosed) && i.RetryIntent == old(i.RetryIntent)
 func (i *Issue) Build(h int) (ok bool) {
-	if i.FollowupPR != 0 {
-		return false
-	}
 	if i.Kind != KindRatified || i.Stops >= MaxStops {
 		return false
 	}
@@ -424,24 +451,27 @@ func (i *Issue) Build(h int) (ok bool) {
 	i.HeadGate = GatePending
 	i.PrLock = i.Ratified
 	i.Scope = ScopeOne
+	i.DraftOrigin = OriginNone
+	i.GitHubClosed = false
+	i.RetryIntent = IntentNone
 	return true
 }
 
 // StopBuild records a build that started and stopped before it made a pull
 // request.
-// @ requires acc(&i.FollowupPR)
+// @ requires acc(&i.ModeledProposal) && acc(&i.DraftOrigin) && acc(&i.GitHubClosed) && acc(&i.RetryIntent)
 // @ requires acc(&i.Kind) && acc(&i.Open) && acc(&i.NOpen) && acc(&i.Proposal) && acc(&i.Amends) && acc(&i.Base)
 // @ requires acc(&i.Ratified) && acc(&i.RatifiedBase) && acc(&i.Head) && acc(&i.HeadGate) && acc(&i.PrLock) && acc(&i.Scope)
 // @ requires acc(&i.MergedBy) && acc(&i.MergedHead) && acc(&i.DirectedBy) && acc(&i.Stops) && acc(&i.Failure) && acc(&i.RebuiltAfter)
 // @ requires forall j int :: { &i.Open[j] } 0 <= j && j < len(i.Open) ==> acc(&i.Open[j])
-// @ ensures acc(&i.FollowupPR)
+// @ ensures acc(&i.ModeledProposal) && acc(&i.DraftOrigin) && acc(&i.GitHubClosed) && acc(&i.RetryIntent)
 // @ ensures acc(&i.Kind) && acc(&i.Open) && acc(&i.NOpen) && acc(&i.Proposal) && acc(&i.Amends) && acc(&i.Base)
 // @ ensures acc(&i.Ratified) && acc(&i.RatifiedBase) && acc(&i.Head) && acc(&i.HeadGate) && acc(&i.PrLock) && acc(&i.Scope)
 // @ ensures acc(&i.MergedBy) && acc(&i.MergedHead) && acc(&i.DirectedBy) && acc(&i.Stops) && acc(&i.Failure) && acc(&i.RebuiltAfter)
 // @ ensures len(i.Open) == old(len(i.Open))
 // @ ensures forall j int :: { &i.Open[j] } 0 <= j && j < len(i.Open) ==> acc(&i.Open[j])
 // @ ensures forall j int :: { i.Open[j] } 0 <= j && j < len(i.Open) ==> i.Open[j] == old(i.Open[j])
-// @ ensures ok == (old(i.FollowupPR) == 0 && (old(i.Kind) == KindRatified && old(i.Stops) < MaxStops))
+// @ ensures ok == (old(i.Kind) == KindRatified && old(i.Stops) < MaxStops)
 // @ ensures ok ==> i.Kind == KindFailed && i.Stops == old(i.Stops) + 1 && i.Failure == FailStopped
 // @ ensures !ok ==> i.Kind == old(i.Kind) && i.Stops == old(i.Stops) && i.Failure == old(i.Failure)
 // @ ensures i.NOpen == old(i.NOpen) && i.Proposal == old(i.Proposal) && i.Amends == old(i.Amends) && i.Base == old(i.Base)
@@ -449,35 +479,38 @@ func (i *Issue) Build(h int) (ok bool) {
 // @ ensures i.PrLock == old(i.PrLock) && i.Scope == old(i.Scope) && i.MergedBy == old(i.MergedBy) && i.MergedHead == old(i.MergedHead)
 // @ ensures i.DirectedBy == old(i.DirectedBy)
 // @ ensures i.RebuiltAfter == old(i.RebuiltAfter)
-// @ ensures i.FollowupPR == old(i.FollowupPR)
+// @ ensures i.ModeledProposal == old(i.ModeledProposal)
+// @ ensures ok ==> !i.GitHubClosed && i.RetryIntent == IntentNone
+// @ ensures ok ==> i.DraftOrigin == OriginNone
+// @ ensures !ok ==> i.DraftOrigin == old(i.DraftOrigin) && i.GitHubClosed == old(i.GitHubClosed) && i.RetryIntent == old(i.RetryIntent)
 func (i *Issue) StopBuild() (ok bool) {
-	if i.FollowupPR != 0 {
-		return false
-	}
 	if i.Kind != KindRatified || i.Stops >= MaxStops {
 		return false
 	}
 	i.Kind = KindFailed
 	i.Stops = i.Stops + 1
 	i.Failure = FailStopped
+	i.DraftOrigin = OriginNone
+	i.GitHubClosed = false
+	i.RetryIntent = IntentNone
 	return true
 }
 
 // RefuseBuild refuses to start another build once MaxStops builds have
 // stopped partway, and posts that the build failed.
-// @ requires acc(&i.FollowupPR)
+// @ requires acc(&i.ModeledProposal) && acc(&i.DraftOrigin) && acc(&i.GitHubClosed) && acc(&i.RetryIntent)
 // @ requires acc(&i.Kind) && acc(&i.Open) && acc(&i.NOpen) && acc(&i.Proposal) && acc(&i.Amends) && acc(&i.Base)
 // @ requires acc(&i.Ratified) && acc(&i.RatifiedBase) && acc(&i.Head) && acc(&i.HeadGate) && acc(&i.PrLock) && acc(&i.Scope)
 // @ requires acc(&i.MergedBy) && acc(&i.MergedHead) && acc(&i.DirectedBy) && acc(&i.Stops) && acc(&i.Failure) && acc(&i.RebuiltAfter)
 // @ requires forall j int :: { &i.Open[j] } 0 <= j && j < len(i.Open) ==> acc(&i.Open[j])
-// @ ensures acc(&i.FollowupPR)
+// @ ensures acc(&i.ModeledProposal) && acc(&i.DraftOrigin) && acc(&i.GitHubClosed) && acc(&i.RetryIntent)
 // @ ensures acc(&i.Kind) && acc(&i.Open) && acc(&i.NOpen) && acc(&i.Proposal) && acc(&i.Amends) && acc(&i.Base)
 // @ ensures acc(&i.Ratified) && acc(&i.RatifiedBase) && acc(&i.Head) && acc(&i.HeadGate) && acc(&i.PrLock) && acc(&i.Scope)
 // @ ensures acc(&i.MergedBy) && acc(&i.MergedHead) && acc(&i.DirectedBy) && acc(&i.Stops) && acc(&i.Failure) && acc(&i.RebuiltAfter)
 // @ ensures len(i.Open) == old(len(i.Open))
 // @ ensures forall j int :: { &i.Open[j] } 0 <= j && j < len(i.Open) ==> acc(&i.Open[j])
 // @ ensures forall j int :: { i.Open[j] } 0 <= j && j < len(i.Open) ==> i.Open[j] == old(i.Open[j])
-// @ ensures ok == (old(i.FollowupPR) == 0 && (old(i.Kind) == KindRatified && old(i.Stops) == MaxStops))
+// @ ensures ok == (old(i.Kind) == KindRatified && old(i.Stops) == MaxStops)
 // @ ensures ok ==> i.Kind == KindFailed && i.Failure == FailLimit
 // @ ensures !ok ==> i.Kind == old(i.Kind) && i.Failure == old(i.Failure)
 // @ ensures i.NOpen == old(i.NOpen) && i.Proposal == old(i.Proposal) && i.Amends == old(i.Amends) && i.Base == old(i.Base)
@@ -485,36 +518,39 @@ func (i *Issue) StopBuild() (ok bool) {
 // @ ensures i.PrLock == old(i.PrLock) && i.Scope == old(i.Scope) && i.MergedBy == old(i.MergedBy) && i.MergedHead == old(i.MergedHead)
 // @ ensures i.DirectedBy == old(i.DirectedBy) && i.Stops == old(i.Stops)
 // @ ensures i.RebuiltAfter == old(i.RebuiltAfter)
-// @ ensures i.FollowupPR == old(i.FollowupPR)
+// @ ensures i.ModeledProposal == old(i.ModeledProposal)
+// @ ensures ok ==> !i.GitHubClosed && i.RetryIntent == IntentNone
+// @ ensures ok ==> i.DraftOrigin == OriginNone
+// @ ensures !ok ==> i.DraftOrigin == old(i.DraftOrigin) && i.GitHubClosed == old(i.GitHubClosed) && i.RetryIntent == old(i.RetryIntent)
 func (i *Issue) RefuseBuild() (ok bool) {
-	if i.FollowupPR != 0 {
-		return false
-	}
 	if i.Kind != KindRatified || i.Stops != MaxStops {
 		return false
 	}
 	i.Kind = KindFailed
 	i.Failure = FailLimit
+	i.DraftOrigin = OriginNone
+	i.GitHubClosed = false
+	i.RetryIntent = IntentNone
 	return true
 }
 
 // BuildFailsGate records a build whose code failed the gate in the factory's
 // own run: it opens a draft pull request at head h and posts that the build
 // failed.
-// @ requires acc(&i.FollowupPR)
+// @ requires acc(&i.ModeledProposal) && acc(&i.DraftOrigin) && acc(&i.GitHubClosed) && acc(&i.RetryIntent)
 // @ requires acc(&i.Kind) && acc(&i.Open) && acc(&i.NOpen) && acc(&i.Proposal) && acc(&i.Amends) && acc(&i.Base)
 // @ requires acc(&i.Ratified) && acc(&i.RatifiedBase) && acc(&i.Head) && acc(&i.HeadGate) && acc(&i.PrLock) && acc(&i.Scope)
 // @ requires acc(&i.MergedBy) && acc(&i.MergedHead) && acc(&i.DirectedBy) && acc(&i.Stops) && acc(&i.Failure) && acc(&i.RebuiltAfter)
 // @ requires forall j int :: { &i.Open[j] } 0 <= j && j < len(i.Open) ==> acc(&i.Open[j])
 // @ requires h != NoHead
-// @ ensures acc(&i.FollowupPR)
+// @ ensures acc(&i.ModeledProposal) && acc(&i.DraftOrigin) && acc(&i.GitHubClosed) && acc(&i.RetryIntent)
 // @ ensures acc(&i.Kind) && acc(&i.Open) && acc(&i.NOpen) && acc(&i.Proposal) && acc(&i.Amends) && acc(&i.Base)
 // @ ensures acc(&i.Ratified) && acc(&i.RatifiedBase) && acc(&i.Head) && acc(&i.HeadGate) && acc(&i.PrLock) && acc(&i.Scope)
 // @ ensures acc(&i.MergedBy) && acc(&i.MergedHead) && acc(&i.DirectedBy) && acc(&i.Stops) && acc(&i.Failure) && acc(&i.RebuiltAfter)
 // @ ensures len(i.Open) == old(len(i.Open))
 // @ ensures forall j int :: { &i.Open[j] } 0 <= j && j < len(i.Open) ==> acc(&i.Open[j])
 // @ ensures forall j int :: { i.Open[j] } 0 <= j && j < len(i.Open) ==> i.Open[j] == old(i.Open[j])
-// @ ensures ok == (old(i.FollowupPR) == 0 && (old(i.Kind) == KindRatified && old(i.Stops) < MaxStops))
+// @ ensures ok == (old(i.Kind) == KindRatified && old(i.Stops) < MaxStops)
 // @ ensures ok ==> i.Kind == KindFailed && i.Head == h && i.HeadGate == GatePending && i.PrLock == old(i.Ratified) && i.Scope == ScopeOne
 // @ ensures ok ==> i.Failure == FailGate
 // @ ensures !ok ==> i.Kind == old(i.Kind) && i.Head == old(i.Head) && i.HeadGate == old(i.HeadGate) && i.PrLock == old(i.PrLock) && i.Scope == old(i.Scope)
@@ -523,11 +559,12 @@ func (i *Issue) RefuseBuild() (ok bool) {
 // @ ensures i.Ratified == old(i.Ratified) && i.RatifiedBase == old(i.RatifiedBase) && i.MergedBy == old(i.MergedBy) && i.MergedHead == old(i.MergedHead)
 // @ ensures i.DirectedBy == old(i.DirectedBy) && i.Stops == old(i.Stops)
 // @ ensures i.RebuiltAfter == old(i.RebuiltAfter)
-// @ ensures i.FollowupPR == old(i.FollowupPR)
+// @ ensures i.ModeledProposal == old(i.ModeledProposal)
+// @ ensures ok ==> !i.GitHubClosed && i.RetryIntent == IntentNone
+// @ ensures ok && old(i.Ratified) == old(i.ModeledProposal) ==> i.DraftOrigin == OriginGate
+// @ ensures ok && old(i.Ratified) != old(i.ModeledProposal) ==> i.DraftOrigin == OriginNone
+// @ ensures !ok ==> i.DraftOrigin == old(i.DraftOrigin) && i.GitHubClosed == old(i.GitHubClosed) && i.RetryIntent == old(i.RetryIntent)
 func (i *Issue) BuildFailsGate(h int) (ok bool) {
-	if i.FollowupPR != 0 {
-		return false
-	}
 	if i.Kind != KindRatified || i.Stops >= MaxStops {
 		return false
 	}
@@ -537,26 +574,32 @@ func (i *Issue) BuildFailsGate(h int) (ok bool) {
 	i.PrLock = i.Ratified
 	i.Scope = ScopeOne
 	i.Failure = FailGate
+	i.DraftOrigin = OriginNone
+	if i.Ratified == i.ModeledProposal {
+		i.DraftOrigin = OriginGate
+	}
+	i.GitHubClosed = false
+	i.RetryIntent = IntentNone
 	return true
 }
 
 // Push records someone pushing head h to the pull request, with lock l and
 // scope sc.
-// @ requires acc(&i.FollowupPR)
+// @ requires acc(&i.ModeledProposal) && acc(&i.DraftOrigin) && acc(&i.GitHubClosed) && acc(&i.RetryIntent)
 // @ requires acc(&i.Kind) && acc(&i.Open) && acc(&i.NOpen) && acc(&i.Proposal) && acc(&i.Amends) && acc(&i.Base)
 // @ requires acc(&i.Ratified) && acc(&i.RatifiedBase) && acc(&i.Head) && acc(&i.HeadGate) && acc(&i.PrLock) && acc(&i.Scope)
 // @ requires acc(&i.MergedBy) && acc(&i.MergedHead) && acc(&i.DirectedBy) && acc(&i.Stops) && acc(&i.Failure) && acc(&i.RebuiltAfter)
 // @ requires forall j int :: { &i.Open[j] } 0 <= j && j < len(i.Open) ==> acc(&i.Open[j])
 // @ requires h != NoHead
 // @ requires sc == ScopeOne || sc == ScopeMany
-// @ ensures acc(&i.FollowupPR)
+// @ ensures acc(&i.ModeledProposal) && acc(&i.DraftOrigin) && acc(&i.GitHubClosed) && acc(&i.RetryIntent)
 // @ ensures acc(&i.Kind) && acc(&i.Open) && acc(&i.NOpen) && acc(&i.Proposal) && acc(&i.Amends) && acc(&i.Base)
 // @ ensures acc(&i.Ratified) && acc(&i.RatifiedBase) && acc(&i.Head) && acc(&i.HeadGate) && acc(&i.PrLock) && acc(&i.Scope)
 // @ ensures acc(&i.MergedBy) && acc(&i.MergedHead) && acc(&i.DirectedBy) && acc(&i.Stops) && acc(&i.Failure) && acc(&i.RebuiltAfter)
 // @ ensures len(i.Open) == old(len(i.Open))
 // @ ensures forall j int :: { &i.Open[j] } 0 <= j && j < len(i.Open) ==> acc(&i.Open[j])
 // @ ensures forall j int :: { i.Open[j] } 0 <= j && j < len(i.Open) ==> i.Open[j] == old(i.Open[j])
-// @ ensures ok == (old(i.FollowupPR) == 0 && ((old(i.Kind) == KindPROpen || old(i.Kind) == KindFailed) && old(i.Head) != NoHead && h != old(i.Head)))
+// @ ensures ok == (!old(i.GitHubClosed) && (old(i.Kind) == KindPROpen || old(i.Kind) == KindFailed) && old(i.Head) != NoHead && h != old(i.Head))
 // @ ensures ok ==> i.Head == h && i.HeadGate == GatePending && i.PrLock == l && i.Scope == sc
 // @ ensures !ok ==> i.Head == old(i.Head) && i.HeadGate == old(i.HeadGate) && i.PrLock == old(i.PrLock) && i.Scope == old(i.Scope)
 // @ ensures i.Kind == old(i.Kind) && i.NOpen == old(i.NOpen) && i.Proposal == old(i.Proposal) && i.Amends == old(i.Amends) && i.Base == old(i.Base)
@@ -564,9 +607,10 @@ func (i *Issue) BuildFailsGate(h int) (ok bool) {
 // @ ensures i.DirectedBy == old(i.DirectedBy) && i.Stops == old(i.Stops) && i.Failure == old(i.Failure)
 // @ ensures ok ==> i.RebuiltAfter == FailNone
 // @ ensures !ok ==> i.RebuiltAfter == old(i.RebuiltAfter)
-// @ ensures i.FollowupPR == old(i.FollowupPR)
+// @ ensures i.ModeledProposal == old(i.ModeledProposal)
+// @ ensures i.DraftOrigin == old(i.DraftOrigin) && i.GitHubClosed == old(i.GitHubClosed) && i.RetryIntent == old(i.RetryIntent)
 func (i *Issue) Push(h int, l int, sc int) (ok bool) {
-	if i.FollowupPR != 0 {
+	if i.GitHubClosed {
 		return false
 	}
 	if !(i.Kind == KindPROpen || i.Kind == KindFailed) || i.Head == NoHead || h == i.Head {
@@ -582,20 +626,20 @@ func (i *Issue) Push(h int, l int, sc int) (ok bool) {
 
 // CIGate records CI's gate result r, GatePass or GateFail, on the pull
 // request's current head.
-// @ requires acc(&i.FollowupPR)
+// @ requires acc(&i.ModeledProposal) && acc(&i.DraftOrigin) && acc(&i.GitHubClosed) && acc(&i.RetryIntent)
 // @ requires acc(&i.Kind) && acc(&i.Open) && acc(&i.NOpen) && acc(&i.Proposal) && acc(&i.Amends) && acc(&i.Base)
 // @ requires acc(&i.Ratified) && acc(&i.RatifiedBase) && acc(&i.Head) && acc(&i.HeadGate) && acc(&i.PrLock) && acc(&i.Scope)
 // @ requires acc(&i.MergedBy) && acc(&i.MergedHead) && acc(&i.DirectedBy) && acc(&i.Stops) && acc(&i.Failure) && acc(&i.RebuiltAfter)
 // @ requires forall j int :: { &i.Open[j] } 0 <= j && j < len(i.Open) ==> acc(&i.Open[j])
 // @ requires r == GatePass || r == GateFail
-// @ ensures acc(&i.FollowupPR)
+// @ ensures acc(&i.ModeledProposal) && acc(&i.DraftOrigin) && acc(&i.GitHubClosed) && acc(&i.RetryIntent)
 // @ ensures acc(&i.Kind) && acc(&i.Open) && acc(&i.NOpen) && acc(&i.Proposal) && acc(&i.Amends) && acc(&i.Base)
 // @ ensures acc(&i.Ratified) && acc(&i.RatifiedBase) && acc(&i.Head) && acc(&i.HeadGate) && acc(&i.PrLock) && acc(&i.Scope)
 // @ ensures acc(&i.MergedBy) && acc(&i.MergedHead) && acc(&i.DirectedBy) && acc(&i.Stops) && acc(&i.Failure) && acc(&i.RebuiltAfter)
 // @ ensures len(i.Open) == old(len(i.Open))
 // @ ensures forall j int :: { &i.Open[j] } 0 <= j && j < len(i.Open) ==> acc(&i.Open[j])
 // @ ensures forall j int :: { i.Open[j] } 0 <= j && j < len(i.Open) ==> i.Open[j] == old(i.Open[j])
-// @ ensures ok == (old(i.FollowupPR) == 0 && ((old(i.Kind) == KindPROpen || old(i.Kind) == KindFailed) && old(i.Head) != NoHead && old(i.HeadGate) == GatePending))
+// @ ensures ok == (!old(i.GitHubClosed) && (old(i.Kind) == KindPROpen || old(i.Kind) == KindFailed) && old(i.Head) != NoHead && old(i.HeadGate) == GatePending)
 // @ ensures ok ==> i.HeadGate == r
 // @ ensures !ok ==> i.HeadGate == old(i.HeadGate)
 // @ ensures i.Kind == old(i.Kind) && i.NOpen == old(i.NOpen) && i.Proposal == old(i.Proposal) && i.Amends == old(i.Amends) && i.Base == old(i.Base)
@@ -603,9 +647,10 @@ func (i *Issue) Push(h int, l int, sc int) (ok bool) {
 // @ ensures i.MergedBy == old(i.MergedBy) && i.MergedHead == old(i.MergedHead) && i.DirectedBy == old(i.DirectedBy)
 // @ ensures i.Stops == old(i.Stops) && i.Failure == old(i.Failure)
 // @ ensures i.RebuiltAfter == old(i.RebuiltAfter)
-// @ ensures i.FollowupPR == old(i.FollowupPR)
+// @ ensures i.ModeledProposal == old(i.ModeledProposal)
+// @ ensures i.DraftOrigin == old(i.DraftOrigin) && i.GitHubClosed == old(i.GitHubClosed) && i.RetryIntent == old(i.RetryIntent)
 func (i *Issue) CIGate(r int) (ok bool) {
-	if i.FollowupPR != 0 {
+	if i.GitHubClosed {
 		return false
 	}
 	if !(i.Kind == KindPROpen || i.Kind == KindFailed) || i.Head == NoHead || i.HeadGate != GatePending {
@@ -616,19 +661,19 @@ func (i *Issue) CIGate(r int) (ok bool) {
 }
 
 // NoticeFail posts that the pull request failed CI's gate.
-// @ requires acc(&i.FollowupPR)
+// @ requires acc(&i.ModeledProposal) && acc(&i.DraftOrigin) && acc(&i.GitHubClosed) && acc(&i.RetryIntent)
 // @ requires acc(&i.Kind) && acc(&i.Open) && acc(&i.NOpen) && acc(&i.Proposal) && acc(&i.Amends) && acc(&i.Base)
 // @ requires acc(&i.Ratified) && acc(&i.RatifiedBase) && acc(&i.Head) && acc(&i.HeadGate) && acc(&i.PrLock) && acc(&i.Scope)
 // @ requires acc(&i.MergedBy) && acc(&i.MergedHead) && acc(&i.DirectedBy) && acc(&i.Stops) && acc(&i.Failure) && acc(&i.RebuiltAfter)
 // @ requires forall j int :: { &i.Open[j] } 0 <= j && j < len(i.Open) ==> acc(&i.Open[j])
-// @ ensures acc(&i.FollowupPR)
+// @ ensures acc(&i.ModeledProposal) && acc(&i.DraftOrigin) && acc(&i.GitHubClosed) && acc(&i.RetryIntent)
 // @ ensures acc(&i.Kind) && acc(&i.Open) && acc(&i.NOpen) && acc(&i.Proposal) && acc(&i.Amends) && acc(&i.Base)
 // @ ensures acc(&i.Ratified) && acc(&i.RatifiedBase) && acc(&i.Head) && acc(&i.HeadGate) && acc(&i.PrLock) && acc(&i.Scope)
 // @ ensures acc(&i.MergedBy) && acc(&i.MergedHead) && acc(&i.DirectedBy) && acc(&i.Stops) && acc(&i.Failure) && acc(&i.RebuiltAfter)
 // @ ensures len(i.Open) == old(len(i.Open))
 // @ ensures forall j int :: { &i.Open[j] } 0 <= j && j < len(i.Open) ==> acc(&i.Open[j])
 // @ ensures forall j int :: { i.Open[j] } 0 <= j && j < len(i.Open) ==> i.Open[j] == old(i.Open[j])
-// @ ensures ok == (old(i.FollowupPR) == 0 && (old(i.Kind) == KindPROpen && old(i.HeadGate) == GateFail))
+// @ ensures ok == (!old(i.GitHubClosed) && old(i.Kind) == KindPROpen && old(i.HeadGate) == GateFail)
 // @ ensures ok ==> i.Kind == KindFailed && i.Failure == FailCI
 // @ ensures !ok ==> i.Kind == old(i.Kind) && i.Failure == old(i.Failure)
 // @ ensures i.NOpen == old(i.NOpen) && i.Proposal == old(i.Proposal) && i.Amends == old(i.Amends) && i.Base == old(i.Base)
@@ -636,9 +681,12 @@ func (i *Issue) CIGate(r int) (ok bool) {
 // @ ensures i.PrLock == old(i.PrLock) && i.Scope == old(i.Scope) && i.MergedBy == old(i.MergedBy) && i.MergedHead == old(i.MergedHead)
 // @ ensures i.DirectedBy == old(i.DirectedBy) && i.Stops == old(i.Stops)
 // @ ensures i.RebuiltAfter == old(i.RebuiltAfter)
-// @ ensures i.FollowupPR == old(i.FollowupPR)
+// @ ensures i.ModeledProposal == old(i.ModeledProposal)
+// @ ensures ok && old(i.DraftOrigin) != OriginNone ==> i.DraftOrigin == OriginCI
+// @ ensures !ok || old(i.DraftOrigin) == OriginNone ==> i.DraftOrigin == old(i.DraftOrigin)
+// @ ensures i.GitHubClosed == old(i.GitHubClosed) && i.RetryIntent == old(i.RetryIntent)
 func (i *Issue) NoticeFail() (ok bool) {
-	if i.FollowupPR != 0 {
+	if i.GitHubClosed {
 		return false
 	}
 	if i.Kind != KindPROpen || i.HeadGate != GateFail {
@@ -646,24 +694,27 @@ func (i *Issue) NoticeFail() (ok bool) {
 	}
 	i.Kind = KindFailed
 	i.Failure = FailCI
+	if i.DraftOrigin != OriginNone {
+		i.DraftOrigin = OriginCI
+	}
 	return true
 }
 
 // NoticeUnmergeable posts that the pull request passed CI's gate but changes
 // more than its one project or has a lock other than the ratified proposal.
-// @ requires acc(&i.FollowupPR)
+// @ requires acc(&i.ModeledProposal) && acc(&i.DraftOrigin) && acc(&i.GitHubClosed) && acc(&i.RetryIntent)
 // @ requires acc(&i.Kind) && acc(&i.Open) && acc(&i.NOpen) && acc(&i.Proposal) && acc(&i.Amends) && acc(&i.Base)
 // @ requires acc(&i.Ratified) && acc(&i.RatifiedBase) && acc(&i.Head) && acc(&i.HeadGate) && acc(&i.PrLock) && acc(&i.Scope)
 // @ requires acc(&i.MergedBy) && acc(&i.MergedHead) && acc(&i.DirectedBy) && acc(&i.Stops) && acc(&i.Failure) && acc(&i.RebuiltAfter)
 // @ requires forall j int :: { &i.Open[j] } 0 <= j && j < len(i.Open) ==> acc(&i.Open[j])
-// @ ensures acc(&i.FollowupPR)
+// @ ensures acc(&i.ModeledProposal) && acc(&i.DraftOrigin) && acc(&i.GitHubClosed) && acc(&i.RetryIntent)
 // @ ensures acc(&i.Kind) && acc(&i.Open) && acc(&i.NOpen) && acc(&i.Proposal) && acc(&i.Amends) && acc(&i.Base)
 // @ ensures acc(&i.Ratified) && acc(&i.RatifiedBase) && acc(&i.Head) && acc(&i.HeadGate) && acc(&i.PrLock) && acc(&i.Scope)
 // @ ensures acc(&i.MergedBy) && acc(&i.MergedHead) && acc(&i.DirectedBy) && acc(&i.Stops) && acc(&i.Failure) && acc(&i.RebuiltAfter)
 // @ ensures len(i.Open) == old(len(i.Open))
 // @ ensures forall j int :: { &i.Open[j] } 0 <= j && j < len(i.Open) ==> acc(&i.Open[j])
 // @ ensures forall j int :: { i.Open[j] } 0 <= j && j < len(i.Open) ==> i.Open[j] == old(i.Open[j])
-// @ ensures ok == (old(i.FollowupPR) == 0 && (old(i.Kind) == KindPROpen && old(i.HeadGate) == GatePass && (old(i.Scope) != ScopeOne || old(i.PrLock) != old(i.Ratified))))
+// @ ensures ok == (!old(i.GitHubClosed) && old(i.Kind) == KindPROpen && old(i.HeadGate) == GatePass && (old(i.Scope) != ScopeOne || old(i.PrLock) != old(i.Ratified)))
 // @ ensures ok ==> i.Kind == KindFailed && i.Failure == FailUnmergeable
 // @ ensures !ok ==> i.Kind == old(i.Kind) && i.Failure == old(i.Failure)
 // @ ensures i.NOpen == old(i.NOpen) && i.Proposal == old(i.Proposal) && i.Amends == old(i.Amends) && i.Base == old(i.Base)
@@ -671,9 +722,10 @@ func (i *Issue) NoticeFail() (ok bool) {
 // @ ensures i.PrLock == old(i.PrLock) && i.Scope == old(i.Scope) && i.MergedBy == old(i.MergedBy) && i.MergedHead == old(i.MergedHead)
 // @ ensures i.DirectedBy == old(i.DirectedBy) && i.Stops == old(i.Stops)
 // @ ensures i.RebuiltAfter == old(i.RebuiltAfter)
-// @ ensures i.FollowupPR == old(i.FollowupPR)
+// @ ensures i.ModeledProposal == old(i.ModeledProposal)
+// @ ensures i.DraftOrigin == old(i.DraftOrigin) && i.GitHubClosed == old(i.GitHubClosed) && i.RetryIntent == old(i.RetryIntent)
 func (i *Issue) NoticeUnmergeable() (ok bool) {
-	if i.FollowupPR != 0 {
+	if i.GitHubClosed {
 		return false
 	}
 	if i.Kind != KindPROpen || i.HeadGate != GatePass || (i.Scope == ScopeOne && i.PrLock == i.Ratified) {
@@ -686,19 +738,19 @@ func (i *Issue) NoticeUnmergeable() (ok bool) {
 
 // Retry reopens a failed pull request at a director's word, or builds a
 // stopped build's ratified proposal again with the stop limit reset.
-// @ requires acc(&i.FollowupPR)
+// @ requires acc(&i.ModeledProposal) && acc(&i.DraftOrigin) && acc(&i.GitHubClosed) && acc(&i.RetryIntent)
 // @ requires acc(&i.Kind) && acc(&i.Open) && acc(&i.NOpen) && acc(&i.Proposal) && acc(&i.Amends) && acc(&i.Base)
 // @ requires acc(&i.Ratified) && acc(&i.RatifiedBase) && acc(&i.Head) && acc(&i.HeadGate) && acc(&i.PrLock) && acc(&i.Scope)
 // @ requires acc(&i.MergedBy) && acc(&i.MergedHead) && acc(&i.DirectedBy) && acc(&i.Stops) && acc(&i.Failure) && acc(&i.RebuiltAfter)
 // @ requires forall j int :: { &i.Open[j] } 0 <= j && j < len(i.Open) ==> acc(&i.Open[j])
-// @ ensures acc(&i.FollowupPR)
+// @ ensures acc(&i.ModeledProposal) && acc(&i.DraftOrigin) && acc(&i.GitHubClosed) && acc(&i.RetryIntent)
 // @ ensures acc(&i.Kind) && acc(&i.Open) && acc(&i.NOpen) && acc(&i.Proposal) && acc(&i.Amends) && acc(&i.Base)
 // @ ensures acc(&i.Ratified) && acc(&i.RatifiedBase) && acc(&i.Head) && acc(&i.HeadGate) && acc(&i.PrLock) && acc(&i.Scope)
 // @ ensures acc(&i.MergedBy) && acc(&i.MergedHead) && acc(&i.DirectedBy) && acc(&i.Stops) && acc(&i.Failure) && acc(&i.RebuiltAfter)
 // @ ensures len(i.Open) == old(len(i.Open))
 // @ ensures forall j int :: { &i.Open[j] } 0 <= j && j < len(i.Open) ==> acc(&i.Open[j])
 // @ ensures forall j int :: { i.Open[j] } 0 <= j && j < len(i.Open) ==> i.Open[j] == old(i.Open[j])
-// @ ensures ok == (old(i.FollowupPR) == 0 && (a.Director() && old(i.Kind) == KindFailed))
+// @ ensures ok == (old(i.RetryIntent) == IntentNone && !old(i.GitHubClosed) && a.Director() && old(i.Kind) == KindFailed)
 // @ ensures ok && old(i.Head) == NoHead ==> i.Kind == KindRatified && i.Stops == 0
 // @ ensures ok && old(i.Head) != NoHead ==> i.Kind == KindPROpen && i.Stops == old(i.Stops)
 // @ ensures ok ==> i.Failure == FailNone && i.DirectedBy == a.ID
@@ -706,10 +758,15 @@ func (i *Issue) NoticeUnmergeable() (ok bool) {
 // @ ensures i.NOpen == old(i.NOpen) && i.Proposal == old(i.Proposal) && i.Amends == old(i.Amends) && i.Base == old(i.Base)
 // @ ensures i.Ratified == old(i.Ratified) && i.RatifiedBase == old(i.RatifiedBase) && i.Head == old(i.Head) && i.HeadGate == old(i.HeadGate)
 // @ ensures i.PrLock == old(i.PrLock) && i.Scope == old(i.Scope) && i.MergedBy == old(i.MergedBy) && i.MergedHead == old(i.MergedHead)
-// @ ensures i.RebuiltAfter == old(i.RebuiltAfter)
-// @ ensures i.FollowupPR == old(i.FollowupPR)
+// @ ensures ok && old(i.Head) == NoHead ==> i.RebuiltAfter == FailNone
+// @ ensures !ok || old(i.Head) != NoHead ==> i.RebuiltAfter == old(i.RebuiltAfter)
+// @ ensures i.ModeledProposal == old(i.ModeledProposal)
+// @ ensures i.DraftOrigin == old(i.DraftOrigin) && i.GitHubClosed == old(i.GitHubClosed) && i.RetryIntent == old(i.RetryIntent)
 func (i *Issue) Retry(a Actor) (ok bool) {
-	if i.FollowupPR != 0 {
+	if i.RetryIntent != IntentNone {
+		return false
+	}
+	if i.GitHubClosed {
 		return false
 	}
 	if !a.Director() || i.Kind != KindFailed {
@@ -718,6 +775,7 @@ func (i *Issue) Retry(a Actor) (ok bool) {
 	if i.Head == NoHead {
 		i.Kind = KindRatified
 		i.Stops = 0
+		i.RebuiltAfter = FailNone
 	} else {
 		i.Kind = KindPROpen
 	}
@@ -731,28 +789,31 @@ func (i *Issue) Retry(a Actor) (ok bool) {
 // request. The ratification stands; the draft, its head and CI's result
 // there are retired, so none of them stands for the next build, and the
 // stops are counted afresh.
-// @ requires acc(&i.FollowupPR)
+// @ requires acc(&i.ModeledProposal) && acc(&i.DraftOrigin) && acc(&i.GitHubClosed) && acc(&i.RetryIntent)
 // @ requires acc(&i.Kind) && acc(&i.Open) && acc(&i.NOpen) && acc(&i.Proposal) && acc(&i.Amends) && acc(&i.Base)
 // @ requires acc(&i.Ratified) && acc(&i.RatifiedBase) && acc(&i.Head) && acc(&i.HeadGate) && acc(&i.PrLock) && acc(&i.Scope)
 // @ requires acc(&i.MergedBy) && acc(&i.MergedHead) && acc(&i.DirectedBy) && acc(&i.Stops) && acc(&i.Failure) && acc(&i.RebuiltAfter)
 // @ requires forall j int :: { &i.Open[j] } 0 <= j && j < len(i.Open) ==> acc(&i.Open[j])
-// @ ensures acc(&i.FollowupPR)
+// @ ensures acc(&i.ModeledProposal) && acc(&i.DraftOrigin) && acc(&i.GitHubClosed) && acc(&i.RetryIntent)
 // @ ensures acc(&i.Kind) && acc(&i.Open) && acc(&i.NOpen) && acc(&i.Proposal) && acc(&i.Amends) && acc(&i.Base)
 // @ ensures acc(&i.Ratified) && acc(&i.RatifiedBase) && acc(&i.Head) && acc(&i.HeadGate) && acc(&i.PrLock) && acc(&i.Scope)
 // @ ensures acc(&i.MergedBy) && acc(&i.MergedHead) && acc(&i.DirectedBy) && acc(&i.Stops) && acc(&i.Failure) && acc(&i.RebuiltAfter)
 // @ ensures len(i.Open) == old(len(i.Open))
 // @ ensures forall j int :: { &i.Open[j] } 0 <= j && j < len(i.Open) ==> acc(&i.Open[j])
 // @ ensures forall j int :: { i.Open[j] } 0 <= j && j < len(i.Open) ==> i.Open[j] == old(i.Open[j])
-// @ ensures ok == (old(i.FollowupPR) == 0 && (a.Director() && old(i.Kind) == KindFailed && old(i.Failure) == FailGate && old(i.Head) != NoHead))
+// @ ensures ok == (old(i.Ratified) != old(i.ModeledProposal) && a.Director() && old(i.Kind) == KindFailed && old(i.Failure) == FailGate && old(i.Head) != NoHead)
 // @ ensures ok ==> i.Kind == KindRatified && i.DirectedBy == a.ID && i.Failure == FailNone && i.Stops == 0 && i.RebuiltAfter == FailGate
 // @ ensures ok ==> i.Head == NoHead && i.HeadGate == GateNone && i.PrLock == NoP && i.Scope == ScopeOne && i.MergedBy == Nobody && i.MergedHead == NoHead
 // @ ensures !ok ==> i.Kind == old(i.Kind) && i.DirectedBy == old(i.DirectedBy) && i.Failure == old(i.Failure) && i.Stops == old(i.Stops) && i.RebuiltAfter == old(i.RebuiltAfter)
 // @ ensures !ok ==> i.Head == old(i.Head) && i.HeadGate == old(i.HeadGate) && i.PrLock == old(i.PrLock) && i.Scope == old(i.Scope) && i.MergedBy == old(i.MergedBy) && i.MergedHead == old(i.MergedHead)
 // @ ensures i.NOpen == old(i.NOpen) && i.Proposal == old(i.Proposal) && i.Amends == old(i.Amends) && i.Base == old(i.Base)
 // @ ensures i.Ratified == old(i.Ratified) && i.RatifiedBase == old(i.RatifiedBase)
-// @ ensures i.FollowupPR == old(i.FollowupPR)
+// @ ensures i.ModeledProposal == old(i.ModeledProposal)
+// @ ensures ok ==> !i.GitHubClosed && i.RetryIntent == IntentNone
+// @ ensures ok ==> i.DraftOrigin == OriginNone
+// @ ensures !ok ==> i.DraftOrigin == old(i.DraftOrigin) && i.GitHubClosed == old(i.GitHubClosed) && i.RetryIntent == old(i.RetryIntent)
 func (i *Issue) Rebuild(a Actor) (ok bool) {
-	if i.FollowupPR != 0 {
+	if i.Ratified == i.ModeledProposal {
 		return false
 	}
 	if !a.Director() || i.Kind != KindFailed || i.Failure != FailGate || i.Head == NoHead {
@@ -769,25 +830,28 @@ func (i *Issue) Rebuild(a Actor) (ok bool) {
 	i.Scope = ScopeOne
 	i.MergedBy = Nobody
 	i.MergedHead = NoHead
+	i.DraftOrigin = OriginNone
+	i.GitHubClosed = false
+	i.RetryIntent = IntentNone
 	return true
 }
 
 // Merge merges the pull request, only when CI's gate passed on its current
 // head, it changes only its one project, and its lock is the ratified
 // proposal.
-// @ requires acc(&i.FollowupPR)
+// @ requires acc(&i.ModeledProposal) && acc(&i.DraftOrigin) && acc(&i.GitHubClosed) && acc(&i.RetryIntent)
 // @ requires acc(&i.Kind) && acc(&i.Open) && acc(&i.NOpen) && acc(&i.Proposal) && acc(&i.Amends) && acc(&i.Base)
 // @ requires acc(&i.Ratified) && acc(&i.RatifiedBase) && acc(&i.Head) && acc(&i.HeadGate) && acc(&i.PrLock) && acc(&i.Scope)
 // @ requires acc(&i.MergedBy) && acc(&i.MergedHead) && acc(&i.DirectedBy) && acc(&i.Stops) && acc(&i.Failure) && acc(&i.RebuiltAfter)
 // @ requires forall j int :: { &i.Open[j] } 0 <= j && j < len(i.Open) ==> acc(&i.Open[j])
-// @ ensures acc(&i.FollowupPR)
+// @ ensures acc(&i.ModeledProposal) && acc(&i.DraftOrigin) && acc(&i.GitHubClosed) && acc(&i.RetryIntent)
 // @ ensures acc(&i.Kind) && acc(&i.Open) && acc(&i.NOpen) && acc(&i.Proposal) && acc(&i.Amends) && acc(&i.Base)
 // @ ensures acc(&i.Ratified) && acc(&i.RatifiedBase) && acc(&i.Head) && acc(&i.HeadGate) && acc(&i.PrLock) && acc(&i.Scope)
 // @ ensures acc(&i.MergedBy) && acc(&i.MergedHead) && acc(&i.DirectedBy) && acc(&i.Stops) && acc(&i.Failure) && acc(&i.RebuiltAfter)
 // @ ensures len(i.Open) == old(len(i.Open))
 // @ ensures forall j int :: { &i.Open[j] } 0 <= j && j < len(i.Open) ==> acc(&i.Open[j])
 // @ ensures forall j int :: { i.Open[j] } 0 <= j && j < len(i.Open) ==> i.Open[j] == old(i.Open[j])
-// @ ensures ok == (old(i.FollowupPR) == 0 && (old(i.Kind) == KindPROpen && old(i.HeadGate) == GatePass && old(i.Scope) == ScopeOne && old(i.PrLock) == old(i.Ratified)))
+// @ ensures ok == (!old(i.GitHubClosed) && old(i.Kind) == KindPROpen && old(i.HeadGate) == GatePass && old(i.Scope) == ScopeOne && old(i.PrLock) == old(i.Ratified))
 // @ ensures ok ==> i.Kind == KindMerged && i.MergedBy == ByFactory && i.MergedHead == old(i.Head) && i.Base == old(i.PrLock)
 // @ ensures !ok ==> i.Kind == old(i.Kind) && i.MergedBy == old(i.MergedBy) && i.MergedHead == old(i.MergedHead) && i.Base == old(i.Base)
 // @ ensures i.NOpen == old(i.NOpen) && i.Proposal == old(i.Proposal) && i.Amends == old(i.Amends)
@@ -795,9 +859,12 @@ func (i *Issue) Rebuild(a Actor) (ok bool) {
 // @ ensures i.PrLock == old(i.PrLock) && i.Scope == old(i.Scope) && i.DirectedBy == old(i.DirectedBy)
 // @ ensures i.Stops == old(i.Stops) && i.Failure == old(i.Failure)
 // @ ensures i.RebuiltAfter == old(i.RebuiltAfter)
-// @ ensures i.FollowupPR == old(i.FollowupPR)
+// @ ensures i.ModeledProposal == old(i.ModeledProposal)
+// @ ensures ok ==> !i.GitHubClosed && i.RetryIntent == IntentNone
+// @ ensures ok ==> i.DraftOrigin == OriginNone
+// @ ensures !ok ==> i.DraftOrigin == old(i.DraftOrigin) && i.GitHubClosed == old(i.GitHubClosed) && i.RetryIntent == old(i.RetryIntent)
 func (i *Issue) Merge() (ok bool) {
-	if i.FollowupPR != 0 {
+	if i.GitHubClosed {
 		return false
 	}
 	if i.Kind != KindPROpen || i.HeadGate != GatePass || i.Scope != ScopeOne || i.PrLock != i.Ratified {
@@ -807,34 +874,37 @@ func (i *Issue) Merge() (ok bool) {
 	i.MergedBy = ByFactory
 	i.MergedHead = i.Head
 	i.Base = i.PrLock
+	i.DraftOrigin = OriginNone
+	i.GitHubClosed = false
+	i.RetryIntent = IntentNone
 	return true
 }
 
 // OthersMerge records someone else merging the pull request.
-// @ requires acc(&i.FollowupPR)
+// @ requires acc(&i.ModeledProposal) && acc(&i.DraftOrigin) && acc(&i.GitHubClosed) && acc(&i.RetryIntent)
 // @ requires acc(&i.Kind) && acc(&i.Open) && acc(&i.NOpen) && acc(&i.Proposal) && acc(&i.Amends) && acc(&i.Base)
 // @ requires acc(&i.Ratified) && acc(&i.RatifiedBase) && acc(&i.Head) && acc(&i.HeadGate) && acc(&i.PrLock) && acc(&i.Scope)
 // @ requires acc(&i.MergedBy) && acc(&i.MergedHead) && acc(&i.DirectedBy) && acc(&i.Stops) && acc(&i.Failure) && acc(&i.RebuiltAfter)
 // @ requires forall j int :: { &i.Open[j] } 0 <= j && j < len(i.Open) ==> acc(&i.Open[j])
-// @ ensures acc(&i.FollowupPR)
+// @ ensures acc(&i.ModeledProposal) && acc(&i.DraftOrigin) && acc(&i.GitHubClosed) && acc(&i.RetryIntent)
 // @ ensures acc(&i.Kind) && acc(&i.Open) && acc(&i.NOpen) && acc(&i.Proposal) && acc(&i.Amends) && acc(&i.Base)
 // @ ensures acc(&i.Ratified) && acc(&i.RatifiedBase) && acc(&i.Head) && acc(&i.HeadGate) && acc(&i.PrLock) && acc(&i.Scope)
 // @ ensures acc(&i.MergedBy) && acc(&i.MergedHead) && acc(&i.DirectedBy) && acc(&i.Stops) && acc(&i.Failure) && acc(&i.RebuiltAfter)
 // @ ensures len(i.Open) == old(len(i.Open))
 // @ ensures forall j int :: { &i.Open[j] } 0 <= j && j < len(i.Open) ==> acc(&i.Open[j])
 // @ ensures forall j int :: { i.Open[j] } 0 <= j && j < len(i.Open) ==> i.Open[j] == old(i.Open[j])
-// @ ensures ok == (old(i.FollowupPR) == 0 && ((old(i.Kind) == KindPROpen || old(i.Kind) == KindFailed) && old(i.Head) != NoHead))
+// @ ensures ok == ((old(i.Kind) == KindPROpen || old(i.Kind) == KindFailed) && old(i.Head) != NoHead)
 // @ ensures ok ==> i.Kind == KindMerged && i.MergedBy == ByOther && i.MergedHead == old(i.Head) && i.Base == old(i.PrLock) && i.Failure == FailNone
 // @ ensures !ok ==> i.Kind == old(i.Kind) && i.MergedBy == old(i.MergedBy) && i.MergedHead == old(i.MergedHead) && i.Base == old(i.Base) && i.Failure == old(i.Failure)
 // @ ensures i.NOpen == old(i.NOpen) && i.Proposal == old(i.Proposal) && i.Amends == old(i.Amends)
 // @ ensures i.Ratified == old(i.Ratified) && i.RatifiedBase == old(i.RatifiedBase) && i.Head == old(i.Head) && i.HeadGate == old(i.HeadGate)
 // @ ensures i.PrLock == old(i.PrLock) && i.Scope == old(i.Scope) && i.DirectedBy == old(i.DirectedBy) && i.Stops == old(i.Stops)
 // @ ensures i.RebuiltAfter == old(i.RebuiltAfter)
-// @ ensures i.FollowupPR == old(i.FollowupPR)
+// @ ensures i.ModeledProposal == old(i.ModeledProposal)
+// @ ensures ok ==> !i.GitHubClosed && i.RetryIntent == IntentNone
+// @ ensures ok ==> i.DraftOrigin == OriginNone
+// @ ensures !ok ==> i.DraftOrigin == old(i.DraftOrigin) && i.GitHubClosed == old(i.GitHubClosed) && i.RetryIntent == old(i.RetryIntent)
 func (i *Issue) OthersMerge() (ok bool) {
-	if i.FollowupPR != 0 {
-		return false
-	}
 	if !(i.Kind == KindPROpen || i.Kind == KindFailed) || i.Head == NoHead {
 		return false
 	}
@@ -843,23 +913,26 @@ func (i *Issue) OthersMerge() (ok bool) {
 	i.MergedBy = ByOther
 	i.MergedHead = i.Head
 	i.Base = i.PrLock
+	i.DraftOrigin = OriginNone
+	i.GitHubClosed = false
+	i.RetryIntent = IntentNone
 	return true
 }
 
 // OthersClose records someone else closing the pull request.
-// @ requires acc(&i.FollowupPR)
+// @ requires acc(&i.ModeledProposal) && acc(&i.DraftOrigin) && acc(&i.GitHubClosed) && acc(&i.RetryIntent)
 // @ requires acc(&i.Kind) && acc(&i.Open) && acc(&i.NOpen) && acc(&i.Proposal) && acc(&i.Amends) && acc(&i.Base)
 // @ requires acc(&i.Ratified) && acc(&i.RatifiedBase) && acc(&i.Head) && acc(&i.HeadGate) && acc(&i.PrLock) && acc(&i.Scope)
 // @ requires acc(&i.MergedBy) && acc(&i.MergedHead) && acc(&i.DirectedBy) && acc(&i.Stops) && acc(&i.Failure) && acc(&i.RebuiltAfter)
 // @ requires forall j int :: { &i.Open[j] } 0 <= j && j < len(i.Open) ==> acc(&i.Open[j])
-// @ ensures acc(&i.FollowupPR)
+// @ ensures acc(&i.ModeledProposal) && acc(&i.DraftOrigin) && acc(&i.GitHubClosed) && acc(&i.RetryIntent)
 // @ ensures acc(&i.Kind) && acc(&i.Open) && acc(&i.NOpen) && acc(&i.Proposal) && acc(&i.Amends) && acc(&i.Base)
 // @ ensures acc(&i.Ratified) && acc(&i.RatifiedBase) && acc(&i.Head) && acc(&i.HeadGate) && acc(&i.PrLock) && acc(&i.Scope)
 // @ ensures acc(&i.MergedBy) && acc(&i.MergedHead) && acc(&i.DirectedBy) && acc(&i.Stops) && acc(&i.Failure) && acc(&i.RebuiltAfter)
 // @ ensures len(i.Open) == old(len(i.Open))
 // @ ensures forall j int :: { &i.Open[j] } 0 <= j && j < len(i.Open) ==> acc(&i.Open[j])
 // @ ensures forall j int :: { i.Open[j] } 0 <= j && j < len(i.Open) ==> i.Open[j] == old(i.Open[j])
-// @ ensures ok == (old(i.FollowupPR) == 0 && ((old(i.Kind) == KindPROpen || old(i.Kind) == KindFailed) && old(i.Head) != NoHead))
+// @ ensures ok == ((old(i.Kind) == KindPROpen || old(i.Kind) == KindFailed) && old(i.Head) != NoHead)
 // @ ensures ok ==> i.Kind == KindClosed && i.Failure == FailNone
 // @ ensures !ok ==> i.Kind == old(i.Kind) && i.Failure == old(i.Failure)
 // @ ensures i.NOpen == old(i.NOpen) && i.Proposal == old(i.Proposal) && i.Amends == old(i.Amends) && i.Base == old(i.Base)
@@ -867,33 +940,34 @@ func (i *Issue) OthersMerge() (ok bool) {
 // @ ensures i.PrLock == old(i.PrLock) && i.Scope == old(i.Scope) && i.MergedBy == old(i.MergedBy) && i.MergedHead == old(i.MergedHead)
 // @ ensures i.DirectedBy == old(i.DirectedBy) && i.Stops == old(i.Stops)
 // @ ensures i.RebuiltAfter == old(i.RebuiltAfter)
-// @ ensures i.FollowupPR == old(i.FollowupPR)
+// @ ensures i.ModeledProposal == old(i.ModeledProposal)
+// @ ensures ok ==> i.GitHubClosed == (old(i.DraftOrigin) != OriginNone)
+// @ ensures !ok ==> i.GitHubClosed == old(i.GitHubClosed)
+// @ ensures i.DraftOrigin == old(i.DraftOrigin) && i.RetryIntent == old(i.RetryIntent)
 func (i *Issue) OthersClose() (ok bool) {
-	if i.FollowupPR != 0 {
-		return false
-	}
 	if !(i.Kind == KindPROpen || i.Kind == KindFailed) || i.Head == NoHead {
 		return false
 	}
 	i.Failure = FailNone
 	i.Kind = KindClosed
+	i.GitHubClosed = i.DraftOrigin != OriginNone
 	return true
 }
 
 // BaseMoves records the base branch's lock changing elsewhere, to l.
-// @ requires acc(&i.FollowupPR)
+// @ requires acc(&i.ModeledProposal) && acc(&i.DraftOrigin) && acc(&i.GitHubClosed) && acc(&i.RetryIntent)
 // @ requires acc(&i.Kind) && acc(&i.Open) && acc(&i.NOpen) && acc(&i.Proposal) && acc(&i.Amends) && acc(&i.Base)
 // @ requires acc(&i.Ratified) && acc(&i.RatifiedBase) && acc(&i.Head) && acc(&i.HeadGate) && acc(&i.PrLock) && acc(&i.Scope)
 // @ requires acc(&i.MergedBy) && acc(&i.MergedHead) && acc(&i.DirectedBy) && acc(&i.Stops) && acc(&i.Failure) && acc(&i.RebuiltAfter)
 // @ requires forall j int :: { &i.Open[j] } 0 <= j && j < len(i.Open) ==> acc(&i.Open[j])
-// @ ensures acc(&i.FollowupPR)
+// @ ensures acc(&i.ModeledProposal) && acc(&i.DraftOrigin) && acc(&i.GitHubClosed) && acc(&i.RetryIntent)
 // @ ensures acc(&i.Kind) && acc(&i.Open) && acc(&i.NOpen) && acc(&i.Proposal) && acc(&i.Amends) && acc(&i.Base)
 // @ ensures acc(&i.Ratified) && acc(&i.RatifiedBase) && acc(&i.Head) && acc(&i.HeadGate) && acc(&i.PrLock) && acc(&i.Scope)
 // @ ensures acc(&i.MergedBy) && acc(&i.MergedHead) && acc(&i.DirectedBy) && acc(&i.Stops) && acc(&i.Failure) && acc(&i.RebuiltAfter)
 // @ ensures len(i.Open) == old(len(i.Open))
 // @ ensures forall j int :: { &i.Open[j] } 0 <= j && j < len(i.Open) ==> acc(&i.Open[j])
 // @ ensures forall j int :: { i.Open[j] } 0 <= j && j < len(i.Open) ==> i.Open[j] == old(i.Open[j])
-// @ ensures ok == (old(i.FollowupPR) == 0 && (l != old(i.Base)))
+// @ ensures ok == (l != old(i.Base))
 // @ ensures ok ==> i.Base == l
 // @ ensures !ok ==> i.Base == old(i.Base)
 // @ ensures i.Kind == old(i.Kind) && i.NOpen == old(i.NOpen) && i.Proposal == old(i.Proposal) && i.Amends == old(i.Amends)
@@ -902,11 +976,9 @@ func (i *Issue) OthersClose() (ok bool) {
 // @ ensures i.DirectedBy == old(i.DirectedBy) && i.Stops == old(i.Stops) && i.Failure == old(i.Failure)
 // @ ensures ok ==> i.RebuiltAfter == FailNone
 // @ ensures !ok ==> i.RebuiltAfter == old(i.RebuiltAfter)
-// @ ensures i.FollowupPR == old(i.FollowupPR)
+// @ ensures i.ModeledProposal == old(i.ModeledProposal)
+// @ ensures i.DraftOrigin == old(i.DraftOrigin) && i.GitHubClosed == old(i.GitHubClosed) && i.RetryIntent == old(i.RetryIntent)
 func (i *Issue) BaseMoves(l int) (ok bool) {
-	if i.FollowupPR != 0 {
-		return false
-	}
 	if l == i.Base {
 		return false
 	}
@@ -916,28 +988,205 @@ func (i *Issue) BaseMoves(l int) (ok bool) {
 }
 
 // Finished holds once the pull request is merged: nothing changes.
-// @ requires acc(&i.FollowupPR)
+// @ requires acc(&i.ModeledProposal) && acc(&i.DraftOrigin) && acc(&i.GitHubClosed) && acc(&i.RetryIntent)
 // @ requires acc(&i.Kind) && acc(&i.Open) && acc(&i.NOpen) && acc(&i.Proposal) && acc(&i.Amends) && acc(&i.Base)
 // @ requires acc(&i.Ratified) && acc(&i.RatifiedBase) && acc(&i.Head) && acc(&i.HeadGate) && acc(&i.PrLock) && acc(&i.Scope)
 // @ requires acc(&i.MergedBy) && acc(&i.MergedHead) && acc(&i.DirectedBy) && acc(&i.Stops) && acc(&i.Failure) && acc(&i.RebuiltAfter)
 // @ requires forall j int :: { &i.Open[j] } 0 <= j && j < len(i.Open) ==> acc(&i.Open[j])
-// @ ensures acc(&i.FollowupPR)
+// @ ensures acc(&i.ModeledProposal) && acc(&i.DraftOrigin) && acc(&i.GitHubClosed) && acc(&i.RetryIntent)
 // @ ensures acc(&i.Kind) && acc(&i.Open) && acc(&i.NOpen) && acc(&i.Proposal) && acc(&i.Amends) && acc(&i.Base)
 // @ ensures acc(&i.Ratified) && acc(&i.RatifiedBase) && acc(&i.Head) && acc(&i.HeadGate) && acc(&i.PrLock) && acc(&i.Scope)
 // @ ensures acc(&i.MergedBy) && acc(&i.MergedHead) && acc(&i.DirectedBy) && acc(&i.Stops) && acc(&i.Failure) && acc(&i.RebuiltAfter)
 // @ ensures len(i.Open) == old(len(i.Open))
 // @ ensures forall j int :: { &i.Open[j] } 0 <= j && j < len(i.Open) ==> acc(&i.Open[j])
 // @ ensures forall j int :: { i.Open[j] } 0 <= j && j < len(i.Open) ==> i.Open[j] == old(i.Open[j])
-// @ ensures ok == (old(i.FollowupPR) == 0 && (old(i.Kind) == KindMerged))
+// @ ensures ok == (old(i.Kind) == KindMerged)
 // @ ensures i.Kind == old(i.Kind) && i.NOpen == old(i.NOpen) && i.Proposal == old(i.Proposal) && i.Amends == old(i.Amends) && i.Base == old(i.Base)
 // @ ensures i.Ratified == old(i.Ratified) && i.RatifiedBase == old(i.RatifiedBase) && i.Head == old(i.Head) && i.HeadGate == old(i.HeadGate)
 // @ ensures i.PrLock == old(i.PrLock) && i.Scope == old(i.Scope) && i.MergedBy == old(i.MergedBy) && i.MergedHead == old(i.MergedHead)
 // @ ensures i.DirectedBy == old(i.DirectedBy) && i.Stops == old(i.Stops) && i.Failure == old(i.Failure)
 // @ ensures i.RebuiltAfter == old(i.RebuiltAfter)
-// @ ensures i.FollowupPR == old(i.FollowupPR)
+// @ ensures i.ModeledProposal == old(i.ModeledProposal)
+// @ ensures i.DraftOrigin == old(i.DraftOrigin) && i.GitHubClosed == old(i.GitHubClosed) && i.RetryIntent == old(i.RetryIntent)
 func (i *Issue) Finished() (ok bool) {
-	if i.FollowupPR != 0 {
+	return i.Kind == KindMerged
+}
+
+// GitHubClosesDraft records GitHub's human close independently of the factory's
+// close report. It never starts a build or upgrades a pending watch request.
+// @ requires acc(&i.ModeledProposal) && acc(&i.DraftOrigin) && acc(&i.GitHubClosed) && acc(&i.RetryIntent)
+// @ requires acc(&i.Kind) && acc(&i.Open) && acc(&i.NOpen) && acc(&i.Proposal)
+// @ requires acc(&i.Amends) && acc(&i.Base) && acc(&i.Ratified) && acc(&i.RatifiedBase)
+// @ requires acc(&i.Head) && acc(&i.HeadGate) && acc(&i.PrLock) && acc(&i.Scope)
+// @ requires acc(&i.MergedBy) && acc(&i.MergedHead) && acc(&i.DirectedBy) && acc(&i.Stops)
+// @ requires acc(&i.Failure) && acc(&i.RebuiltAfter)
+// @ requires forall j int :: { &i.Open[j] } 0 <= j && j < len(i.Open) ==> acc(&i.Open[j])
+// @ ensures acc(&i.ModeledProposal) && acc(&i.DraftOrigin) && acc(&i.GitHubClosed) && acc(&i.RetryIntent)
+// @ ensures acc(&i.Kind) && acc(&i.Open) && acc(&i.NOpen) && acc(&i.Proposal)
+// @ ensures acc(&i.Amends) && acc(&i.Base) && acc(&i.Ratified) && acc(&i.RatifiedBase)
+// @ ensures acc(&i.Head) && acc(&i.HeadGate) && acc(&i.PrLock) && acc(&i.Scope)
+// @ ensures acc(&i.MergedBy) && acc(&i.MergedHead) && acc(&i.DirectedBy) && acc(&i.Stops)
+// @ ensures acc(&i.Failure) && acc(&i.RebuiltAfter)
+// @ ensures forall j int :: { &i.Open[j] } 0 <= j && j < len(i.Open) ==> acc(&i.Open[j])
+// @ ensures len(i.Open) == old(len(i.Open))
+// @ ensures forall j int :: { i.Open[j] } 0 <= j && j < len(i.Open) ==> i.Open[j] == old(i.Open[j])
+// @ ensures ok == ((old(i.Kind) == KindPROpen || old(i.Kind) == KindFailed) && old(i.DraftOrigin) != OriginNone && !old(i.GitHubClosed))
+// @ ensures ok ==> i.GitHubClosed
+// @ ensures i.ModeledProposal == old(i.ModeledProposal) && i.DraftOrigin == old(i.DraftOrigin) && i.RetryIntent == old(i.RetryIntent) && i.Kind == old(i.Kind)
+// @ ensures i.NOpen == old(i.NOpen) && i.Proposal == old(i.Proposal) && i.Amends == old(i.Amends) && i.Base == old(i.Base)
+// @ ensures i.Ratified == old(i.Ratified) && i.RatifiedBase == old(i.RatifiedBase) && i.Head == old(i.Head) && i.HeadGate == old(i.HeadGate)
+// @ ensures i.PrLock == old(i.PrLock) && i.Scope == old(i.Scope) && i.MergedBy == old(i.MergedBy) && i.MergedHead == old(i.MergedHead)
+// @ ensures i.DirectedBy == old(i.DirectedBy) && i.Stops == old(i.Stops) && i.Failure == old(i.Failure) && i.RebuiltAfter == old(i.RebuiltAfter)
+// @ ensures !ok ==> i.GitHubClosed == old(i.GitHubClosed)
+func (i *Issue) GitHubClosesDraft() (ok bool) {
+	if (i.Kind != KindPROpen && i.Kind != KindFailed) || i.DraftOrigin == OriginNone || i.GitHubClosed {
 		return false
 	}
-	return i.Kind == KindMerged
+	i.GitHubClosed = true
+	return true
+}
+
+// PostModeledRetry accepts a writer's retry for this eligible draft. The caller
+// must deliver posting and GitHub-close events in their recorded order; a later
+// factory close report does not change the command's original classification.
+// @ requires acc(&i.ModeledProposal) && acc(&i.DraftOrigin) && acc(&i.GitHubClosed) && acc(&i.RetryIntent)
+// @ requires acc(&i.Kind) && acc(&i.Open) && acc(&i.NOpen) && acc(&i.Proposal)
+// @ requires acc(&i.Amends) && acc(&i.Base) && acc(&i.Ratified) && acc(&i.RatifiedBase)
+// @ requires acc(&i.Head) && acc(&i.HeadGate) && acc(&i.PrLock) && acc(&i.Scope)
+// @ requires acc(&i.MergedBy) && acc(&i.MergedHead) && acc(&i.DirectedBy) && acc(&i.Stops)
+// @ requires acc(&i.Failure) && acc(&i.RebuiltAfter)
+// @ requires forall j int :: { &i.Open[j] } 0 <= j && j < len(i.Open) ==> acc(&i.Open[j])
+// @ ensures acc(&i.ModeledProposal) && acc(&i.DraftOrigin) && acc(&i.GitHubClosed) && acc(&i.RetryIntent)
+// @ ensures acc(&i.Kind) && acc(&i.Open) && acc(&i.NOpen) && acc(&i.Proposal)
+// @ ensures acc(&i.Amends) && acc(&i.Base) && acc(&i.Ratified) && acc(&i.RatifiedBase)
+// @ ensures acc(&i.Head) && acc(&i.HeadGate) && acc(&i.PrLock) && acc(&i.Scope)
+// @ ensures acc(&i.MergedBy) && acc(&i.MergedHead) && acc(&i.DirectedBy) && acc(&i.Stops)
+// @ ensures acc(&i.Failure) && acc(&i.RebuiltAfter)
+// @ ensures forall j int :: { &i.Open[j] } 0 <= j && j < len(i.Open) ==> acc(&i.Open[j])
+// @ ensures len(i.Open) == old(len(i.Open))
+// @ ensures forall j int :: { i.Open[j] } 0 <= j && j < len(i.Open) ==> i.Open[j] == old(i.Open[j])
+// @ ensures ok == (a.Director() && old(i.DraftOrigin) != OriginNone && (old(i.Kind) == KindPROpen || old(i.Kind) == KindFailed || old(i.Kind) == KindClosed) && (old(i.RetryIntent) == IntentNone || old(i.RetryIntent) == IntentAgain))
+// @ ensures ok ==> i.DirectedBy == a.ID
+// @ ensures ok && old(i.GitHubClosed) ==> i.RetryIntent == IntentRebuild
+// @ ensures ok && !old(i.GitHubClosed) ==> i.RetryIntent == IntentWatch
+// @ ensures i.ModeledProposal == old(i.ModeledProposal) && i.DraftOrigin == old(i.DraftOrigin) && i.GitHubClosed == old(i.GitHubClosed) && i.Kind == old(i.Kind)
+// @ ensures i.NOpen == old(i.NOpen) && i.Proposal == old(i.Proposal) && i.Amends == old(i.Amends) && i.Base == old(i.Base)
+// @ ensures i.Ratified == old(i.Ratified) && i.RatifiedBase == old(i.RatifiedBase) && i.Head == old(i.Head) && i.HeadGate == old(i.HeadGate)
+// @ ensures i.PrLock == old(i.PrLock) && i.Scope == old(i.Scope) && i.MergedBy == old(i.MergedBy) && i.MergedHead == old(i.MergedHead)
+// @ ensures i.Stops == old(i.Stops) && i.Failure == old(i.Failure) && i.RebuiltAfter == old(i.RebuiltAfter)
+// @ ensures !ok ==> i.DirectedBy == old(i.DirectedBy) && i.RetryIntent == old(i.RetryIntent)
+func (i *Issue) PostModeledRetry(a Actor) (ok bool) {
+	if !a.Director() || i.DraftOrigin == OriginNone ||
+		(i.Kind != KindPROpen && i.Kind != KindFailed && i.Kind != KindClosed) ||
+		(i.RetryIntent != IntentNone && i.RetryIntent != IntentAgain) {
+		return false
+	}
+	i.DirectedBy = a.ID
+	if i.GitHubClosed {
+		i.RetryIntent = IntentRebuild
+	} else {
+		i.RetryIntent = IntentWatch
+	}
+	return true
+}
+
+// AnswerModeledWatch watches the same open draft. If it has closed since the
+// command was posted, the answer requires another retry and leaves it closed.
+// @ requires acc(&i.ModeledProposal) && acc(&i.DraftOrigin) && acc(&i.GitHubClosed) && acc(&i.RetryIntent)
+// @ requires acc(&i.Kind) && acc(&i.Open) && acc(&i.NOpen) && acc(&i.Proposal)
+// @ requires acc(&i.Amends) && acc(&i.Base) && acc(&i.Ratified) && acc(&i.RatifiedBase)
+// @ requires acc(&i.Head) && acc(&i.HeadGate) && acc(&i.PrLock) && acc(&i.Scope)
+// @ requires acc(&i.MergedBy) && acc(&i.MergedHead) && acc(&i.DirectedBy) && acc(&i.Stops)
+// @ requires acc(&i.Failure) && acc(&i.RebuiltAfter)
+// @ requires forall j int :: { &i.Open[j] } 0 <= j && j < len(i.Open) ==> acc(&i.Open[j])
+// @ ensures acc(&i.ModeledProposal) && acc(&i.DraftOrigin) && acc(&i.GitHubClosed) && acc(&i.RetryIntent)
+// @ ensures acc(&i.Kind) && acc(&i.Open) && acc(&i.NOpen) && acc(&i.Proposal)
+// @ ensures acc(&i.Amends) && acc(&i.Base) && acc(&i.Ratified) && acc(&i.RatifiedBase)
+// @ ensures acc(&i.Head) && acc(&i.HeadGate) && acc(&i.PrLock) && acc(&i.Scope)
+// @ ensures acc(&i.MergedBy) && acc(&i.MergedHead) && acc(&i.DirectedBy) && acc(&i.Stops)
+// @ ensures acc(&i.Failure) && acc(&i.RebuiltAfter)
+// @ ensures forall j int :: { &i.Open[j] } 0 <= j && j < len(i.Open) ==> acc(&i.Open[j])
+// @ ensures len(i.Open) == old(len(i.Open))
+// @ ensures forall j int :: { i.Open[j] } 0 <= j && j < len(i.Open) ==> i.Open[j] == old(i.Open[j])
+// @ ensures ok == (old(i.RetryIntent) == IntentWatch && old(i.DraftOrigin) != OriginNone)
+// @ ensures ok && old(i.GitHubClosed) ==> i.Kind == KindClosed && i.RetryIntent == IntentAgain
+// @ ensures ok && !old(i.GitHubClosed) ==> i.Kind == KindPROpen && i.RetryIntent == IntentNone
+// @ ensures ok ==> i.Failure == FailNone
+// @ ensures i.ModeledProposal == old(i.ModeledProposal) && i.DraftOrigin == old(i.DraftOrigin) && i.GitHubClosed == old(i.GitHubClosed) && i.NOpen == old(i.NOpen)
+// @ ensures i.Proposal == old(i.Proposal) && i.Amends == old(i.Amends) && i.Base == old(i.Base) && i.Ratified == old(i.Ratified)
+// @ ensures i.RatifiedBase == old(i.RatifiedBase) && i.Head == old(i.Head) && i.HeadGate == old(i.HeadGate) && i.PrLock == old(i.PrLock)
+// @ ensures i.Scope == old(i.Scope) && i.MergedBy == old(i.MergedBy) && i.MergedHead == old(i.MergedHead) && i.DirectedBy == old(i.DirectedBy)
+// @ ensures i.Stops == old(i.Stops) && i.RebuiltAfter == old(i.RebuiltAfter)
+// @ ensures !ok ==> i.Kind == old(i.Kind) && i.RetryIntent == old(i.RetryIntent) && i.Failure == old(i.Failure)
+func (i *Issue) AnswerModeledWatch() (ok bool) {
+	if i.RetryIntent != IntentWatch || i.DraftOrigin == OriginNone {
+		return false
+	}
+	if i.GitHubClosed {
+		i.Kind = KindClosed
+		i.RetryIntent = IntentAgain
+	} else {
+		i.Kind = KindPROpen
+		i.RetryIntent = IntentNone
+	}
+	i.Failure = FailNone
+	return true
+}
+
+// RebuildClosedDraft consumes the pending post-close retry and retires its
+// draft. Actor a authenticates the already accepted command's author; it is
+// not a new retry. The proposal, ratification and amendment basis stand.
+// @ requires acc(&i.ModeledProposal) && acc(&i.DraftOrigin) && acc(&i.GitHubClosed) && acc(&i.RetryIntent)
+// @ requires acc(&i.Kind) && acc(&i.Open) && acc(&i.NOpen) && acc(&i.Proposal)
+// @ requires acc(&i.Amends) && acc(&i.Base) && acc(&i.Ratified) && acc(&i.RatifiedBase)
+// @ requires acc(&i.Head) && acc(&i.HeadGate) && acc(&i.PrLock) && acc(&i.Scope)
+// @ requires acc(&i.MergedBy) && acc(&i.MergedHead) && acc(&i.DirectedBy) && acc(&i.Stops)
+// @ requires acc(&i.Failure) && acc(&i.RebuiltAfter)
+// @ requires forall j int :: { &i.Open[j] } 0 <= j && j < len(i.Open) ==> acc(&i.Open[j])
+// @ ensures acc(&i.ModeledProposal) && acc(&i.DraftOrigin) && acc(&i.GitHubClosed) && acc(&i.RetryIntent)
+// @ ensures acc(&i.Kind) && acc(&i.Open) && acc(&i.NOpen) && acc(&i.Proposal)
+// @ ensures acc(&i.Amends) && acc(&i.Base) && acc(&i.Ratified) && acc(&i.RatifiedBase)
+// @ ensures acc(&i.Head) && acc(&i.HeadGate) && acc(&i.PrLock) && acc(&i.Scope)
+// @ ensures acc(&i.MergedBy) && acc(&i.MergedHead) && acc(&i.DirectedBy) && acc(&i.Stops)
+// @ ensures acc(&i.Failure) && acc(&i.RebuiltAfter)
+// @ ensures forall j int :: { &i.Open[j] } 0 <= j && j < len(i.Open) ==> acc(&i.Open[j])
+// @ ensures len(i.Open) == old(len(i.Open))
+// @ ensures forall j int :: { i.Open[j] } 0 <= j && j < len(i.Open) ==> i.Open[j] == old(i.Open[j])
+// @ ensures ok == (a.Director() && a.ID == old(i.DirectedBy) && old(i.RetryIntent) == IntentRebuild && old(i.DraftOrigin) != OriginNone && old(i.GitHubClosed) && (old(i.Kind) == KindPROpen || old(i.Kind) == KindFailed || old(i.Kind) == KindClosed) && old(i.Ratified) == old(i.ModeledProposal) && old(i.Ratified) == old(i.Proposal) && old(i.MergedBy) == Nobody)
+// @ ensures ok ==> i.Kind == KindRatified && i.Failure == FailNone && i.Stops == 0
+// @ ensures ok && old(i.DraftOrigin) == OriginCI ==> i.RebuiltAfter == RebuiltClosedCI
+// @ ensures ok && old(i.DraftOrigin) != OriginCI ==> i.RebuiltAfter == RebuiltClosedGate
+// @ ensures ok ==> i.DraftOrigin == OriginNone && !i.GitHubClosed && i.RetryIntent == IntentNone
+// @ ensures ok ==> i.Head == NoHead && i.HeadGate == GateNone && i.PrLock == NoP && i.Scope == ScopeOne && i.MergedBy == Nobody && i.MergedHead == NoHead
+// @ ensures i.ModeledProposal == old(i.ModeledProposal) && i.NOpen == old(i.NOpen) && i.Proposal == old(i.Proposal) && i.Amends == old(i.Amends)
+// @ ensures i.Base == old(i.Base) && i.Ratified == old(i.Ratified) && i.RatifiedBase == old(i.RatifiedBase) && i.DirectedBy == old(i.DirectedBy)
+// @ ensures !ok ==> i.Kind == old(i.Kind) && i.Failure == old(i.Failure) && i.Stops == old(i.Stops) && i.RebuiltAfter == old(i.RebuiltAfter)
+// @ ensures !ok ==> i.DraftOrigin == old(i.DraftOrigin) && i.GitHubClosed == old(i.GitHubClosed) && i.RetryIntent == old(i.RetryIntent) && i.Head == old(i.Head)
+// @ ensures !ok ==> i.HeadGate == old(i.HeadGate) && i.PrLock == old(i.PrLock) && i.Scope == old(i.Scope) && i.MergedBy == old(i.MergedBy)
+// @ ensures !ok ==> i.MergedHead == old(i.MergedHead)
+func (i *Issue) RebuildClosedDraft(a Actor) (ok bool) {
+	if !a.Director() || a.ID != i.DirectedBy || i.RetryIntent != IntentRebuild ||
+		i.DraftOrigin == OriginNone || !i.GitHubClosed ||
+		(i.Kind != KindPROpen && i.Kind != KindFailed && i.Kind != KindClosed) ||
+		i.Ratified != i.ModeledProposal || i.Ratified != i.Proposal || i.MergedBy != Nobody {
+		return false
+	}
+	i.Kind = KindRatified
+	i.Failure = FailNone
+	i.Stops = 0
+	if i.DraftOrigin == OriginCI {
+		i.RebuiltAfter = RebuiltClosedCI
+	} else {
+		i.RebuiltAfter = RebuiltClosedGate
+	}
+	i.DraftOrigin = OriginNone
+	i.GitHubClosed = false
+	i.RetryIntent = IntentNone
+	i.Head = NoHead
+	i.HeadGate = GateNone
+	i.PrLock = NoP
+	i.Scope = ScopeOne
+	i.MergedBy = Nobody
+	i.MergedHead = NoHead
+	return true
 }
