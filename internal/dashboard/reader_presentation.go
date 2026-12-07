@@ -4,6 +4,8 @@ import (
 	"encoding/json/jsontext"
 	"fmt"
 	"html/template"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/gitdek/invariant/internal/formalize"
@@ -42,7 +44,20 @@ func proposalBugPanels(p *formalize.Proposal) template.HTML {
 	if r.Limitation != nil {
 		paths = r.Limitation.BugPaths
 	}
+	if r.Display != nil {
+		paths = r.Display.BugPaths
+	}
 	return readerBugPanels(paths)
+}
+
+// A scoped native image already includes its paths. Saved draft pages only
+// link that image and still use proposalBugPanels for their inline panels.
+func proposalScopedDisplay(p *formalize.Proposal) bool {
+	if p == nil || p.Reader == nil {
+		return false
+	}
+	r := p.Reader
+	return r.Display != nil || r.Comparison != nil && (r.Comparison.Baseline.Display != nil || r.Comparison.Candidate.Display != nil)
 }
 
 func proposalHasBugPaths(p *formalize.Proposal) bool {
@@ -50,6 +65,9 @@ func proposalHasBugPaths(p *formalize.Proposal) bool {
 		return false
 	}
 	if r := p.Reader; r != nil {
+		if r.Display != nil && len(r.Display.BugPaths) > 0 {
+			return true
+		}
 		if len(r.Chart.BugPaths()) > 0 || r.Limitation != nil && len(r.Limitation.BugPaths) > 0 {
 			return true
 		}
@@ -147,6 +165,26 @@ func readerLimitMessage(l *statechart.Limitation) string {
 	return "Chart unavailable: " + readerLimitCause(l) + "."
 }
 
+func readerDisplayScope(name string, s statechart.DisplayScope) string {
+	var bounds []string
+	for _, k := range slices.Sorted(maps.Keys(s.Bounds)) {
+		bounds = append(bounds, k+" = "+s.Bounds[k])
+	}
+	text := name + " " + strings.Join(bounds, ", ") + ": "
+	if n, ok := s.Counts["tlc_states"]; ok {
+		text += counted(n, "state") + "; "
+	}
+	return text + "coverage " + s.Coverage
+}
+
+func readerDisplayMessage(d *statechart.Display, l *statechart.Limitation) string {
+	message := d.Label() + ". " + readerDisplayScope("Original", d.Original) + ". " + readerDisplayScope("Display", d.Shown) + "."
+	if l != nil {
+		message += " Full chart: " + readerLimitCause(l) + "."
+	}
+	return message
+}
+
 // A comparison's text panels are evidence, not a drawable comparison. Both
 // complete sides and the combined representation must fit before showing it.
 // Every limited side is named, then any combined overflow. The combined
@@ -155,6 +193,34 @@ func readerLimitMessage(l *statechart.Limitation) string {
 func comparisonUnavailable(c *statechart.Comparison) string {
 	if c == nil || c.Unavailable == nil {
 		return ""
+	}
+	if c.Baseline.Display != nil || c.Candidate.Display != nil {
+		var parts []string
+		for _, side := range []struct {
+			name string
+			s    statechart.ComparisonSnapshot
+		}{{"Baseline", c.Baseline}, {"Candidate", c.Candidate}} {
+			if side.s.Display != nil {
+				parts = append(parts, side.name+": "+readerDisplayMessage(side.s.Display, side.s.Limitation))
+			} else if side.s.Chart != nil {
+				scope := statechart.DisplayScope{Bounds: side.s.Lock.Bounds, Coverage: "complete"}
+				parts = append(parts, side.name+": full chart. "+readerDisplayScope("Original", scope)+". "+readerDisplayScope("Display", scope)+".")
+			} else {
+				original := statechart.DisplayScope{Bounds: side.s.Lock.Bounds, Coverage: "unknown"}
+				shown := statechart.DisplayScope{Bounds: side.s.Lock.Bounds, Coverage: "none"}
+				limitation := ""
+				if l := side.s.Limitation; l != nil {
+					limitation = " " + readerLimitMessage(l)
+					for _, p := range l.BugPaths {
+						if p.Status == "path" {
+							shown.Coverage = "selected_paths"
+						}
+					}
+				}
+				parts = append(parts, side.name+": unavailable (historical limitation). "+readerDisplayScope("Original", original)+". "+readerDisplayScope("Display", shown)+"."+limitation)
+			}
+		}
+		return "Comparison unavailable. " + strings.Join(parts, " ")
 	}
 	var causes, fitting []string
 	for _, side := range []struct {

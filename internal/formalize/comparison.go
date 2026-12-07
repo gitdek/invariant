@@ -126,6 +126,7 @@ func (p *Proposal) comparisonSnapshot() statechart.ComparisonSnapshot {
 	s := statechart.ComparisonSnapshot{Kind: "proposal", Name: "Proposal " + p.Hash + " with view " + view[:19], Module: p.Module, Model: p.ModuleText, Includes: p.Includes, View: p.View, Lock: project.Lock{Bounds: p.Bounds, Statements: p.Statements}}
 	if p.Reader != nil {
 		s.Chart, s.Limitation = p.Reader.Chart, p.Reader.Limitation
+		s.Display = p.Reader.Display
 	}
 	return s
 }
@@ -247,6 +248,7 @@ func (e *baselineReaderRefusal) guidance(c CheckContext) string {
 // old files are conveniences for the drafter, never comparison authority.
 func checkBaseline(ctx context.Context, s *statechart.ComparisonSnapshot, tc toolchain.Toolchain) error {
 	s.Chart, s.Limitation = nil, nil
+	s.Display = nil
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -301,6 +303,7 @@ func checkBaseline(ctx context.Context, s *statechart.ComparisonSnapshot, tc too
 		return &baselineReaderRefusal{diagnostic: *d}
 	}
 	s.Chart, s.Limitation = r.Reader.Chart, r.Reader.Limitation
+	s.Display = r.Reader.Display
 	// A successful gate without complete reader evidence is not reusable.
 	// The comparison validator also checks pins, bounds and source identity.
 	if _, err := statechart.Compare(*s, *s); err != nil {
@@ -339,6 +342,7 @@ func validateComparisonBaseline(d *statechart.Comparison, baseline *statechart.C
 		expected.View = got.View
 	}
 	expected.Chart, expected.Limitation, got.Chart, got.Limitation = nil, nil, nil, nil
+	expected.Display, got.Display = nil, nil
 	if !sameSnapshotJSON(expected, got) {
 		return fmt.Errorf("comparison baseline is stale: expected %s; retain its captured model, includes, view and lock and check again", expected.Name)
 	}

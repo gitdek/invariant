@@ -168,11 +168,12 @@ type Design struct {
 // Witness shows a ratified witness is reachable, so the invariants aren't
 // holding only because the model can't do anything.
 type Witness struct {
-	Name    string `json:"name"`
-	Says    string `json:"says"`
-	Reached bool   `json:"reached"`
-	Steps   int    `json:"steps,omitempty"` // the shortest behavior that reaches it
-	Message string `json:"message,omitempty"`
+	Name    string         `json:"name"`
+	Says    string         `json:"says"`
+	Reached bool           `json:"reached"`
+	Steps   int            `json:"steps,omitempty"` // the shortest behavior that reaches it
+	Message string         `json:"message,omitempty"`
+	Trace   *tlc.TraceFile `json:"trace,omitempty"`
 }
 
 // Bug shows the invariants catch a ratified bug: with the bug's action added
@@ -440,7 +441,7 @@ func gateSelected(ctx context.Context, dir, outDir string, tc toolchain.Toolchai
 	defer func() { r.TLCAttempts = budget.Attempts() }()
 	defer func() {
 		if report != nil && err == nil {
-			compute := func() { r.Reader = reader.compute(ctx, runner, r.Design, r.Bugs) }
+			compute := func() { r.Reader = reader.compute(ctx, runner, r.Design, r.Bugs, r.Witnesses, r.Toolchain.TLC) }
 			if completion != nil {
 				completion.compute = compute
 			} else {
@@ -528,6 +529,7 @@ func gateSelected(ctx context.Context, dir, outDir string, tc toolchain.Toolchai
 			switch {
 			case res.Outcome == tlc.Violated && res.Invariant == never:
 				out.Reached, out.Steps = true, len(res.Trace)-1
+				retainWitnessTrace(&out, res, p.ModuleName())
 			case res.Outcome == tlc.Passed:
 				out.Message = "no reachable state satisfies it, so the invariants may hold vacuously"
 			default:
@@ -930,6 +932,12 @@ func Fingerprint(r Report) string {
 		}
 	}
 	r.Bugs = append([]Bug(nil), r.Bugs...)
+	if r.Witnesses != nil {
+		r.Witnesses = append([]Witness{}, r.Witnesses...)
+		for i := range r.Witnesses {
+			r.Witnesses[i].Trace = nil
+		}
+	}
 	for i := range r.Bugs {
 		r.Bugs[i].Trace = ""
 		r.Bugs[i].Counterexample = nil

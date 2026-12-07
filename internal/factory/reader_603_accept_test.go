@@ -877,6 +877,9 @@ func TestReader603LargePublicationAndRecovery(t *testing.T) {
 			r.poll()
 			post := r.expect(603, KindProposal, LabelProposal)
 			reader603AssertLimitedPost(t, post.Comment.Body, q)
+			if q.Reader.Display == nil || q.Reader.Display.Mode != "paths_only" || !strings.Contains(reader603Visible(post.Comment.Body), "paths only") {
+				t.Fatal("fresh publication lost scoped display evidence")
+			}
 			if mode == "revision" {
 				r.gh.say(603, "gitdek", "Keep these bounds.\n/invariant revise")
 				r.poll()

@@ -16,6 +16,9 @@ func Write(dir string, r *verify.Report) error {
 	if err := r.ValidateBugChecks(); err != nil {
 		return err
 	}
+	if err := r.ValidateWitnessChecks(); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}

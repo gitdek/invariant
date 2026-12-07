@@ -296,7 +296,7 @@ func (e readerEvidence) check(comparison *readerComparisonPresentation) (status,
 			comparison.Details.Notes = append(comparison.Details.Notes, comparisonSources(display.Comparison)...)
 		}
 	}
-	if len(e.Artifacts.JSON) == 0 || ((rr.Chart != nil || rr.Comparison != nil || len(rr.BugPaths()) > 0) && len(e.Artifacts.SVG) == 0) {
+	if len(e.Artifacts.JSON) == 0 || ((rr.Chart != nil || rr.Display.Drawable() || rr.Comparison != nil || len(rr.BugPaths()) > 0) && len(e.Artifacts.SVG) == 0) {
 		return bad("missing_artifacts", "The receipt archive is missing reader.json or reader.svg. Verify again to publish the complete evidence.")
 	}
 	var companion verify.Reader
@@ -423,7 +423,7 @@ func (e readerEvidence) check(comparison *readerComparisonPresentation) (status,
 		}
 		return code, message, svg
 	}
-	if d := rr.Unavailable; d != nil {
+	if d := rr.Unavailable; d != nil && rr.Display == nil {
 		if len(e.Artifacts.SVG) != 0 && rr.Comparison == nil && diagnostic == nil {
 			return bad("artifact_mismatch", "The archive has an SVG beside an unavailable reader outcome.")
 		}
@@ -458,6 +458,22 @@ func (e readerEvidence) check(comparison *readerComparisonPresentation) (status,
 	}
 	source := statechart.Source{Module: module, Config: cfg,
 		Tool: tlc.GraphTool{Image: r.Toolchain.JavaImage, JarSHA256: r.Toolchain.TLCJarSHA256}, TLC: r.Toolchain.TLC}
+	if d := rr.Display; d != nil {
+		if err := r.ValidateDisplay(e.Lock, e.View); err != nil {
+			return bad("snapshot_mismatch", err.Error())
+		}
+		if !sameReaderJSON(d.Source, source) || d.Chart != nil && (d.Chart.Report.Source.Tool != source.Tool || d.Chart.Report.Source.TLC != source.TLC) {
+			return bad("snapshot_mismatch", "Display tool provenance disagrees with the receipt.")
+		}
+		svg, err := display.SVG()
+		if err != nil {
+			return bad("reader_render", err.Error())
+		}
+		if !readerCompanionMatches(&display, e.Artifacts.SVG, diagnostic != nil) {
+			return bad("artifact_mismatch", "Archived display differs from the checked reader.")
+		}
+		return d.Mode, readerDisplayMessage(d, rr.Limitation), svg
+	}
 	if !r.Design.Passed || r.Design.Outcome != string(tlc.Passed) || r.Design.Spec != cfg.Specification || !slices.Equal(r.Design.Invariants, cfg.Invariants) {
 		return bad("snapshot_mismatch", "The reader has no matching completed model check in the receipt.")
 	}
@@ -760,7 +776,7 @@ func makeReader(e readerEvidence) readerPage {
 	}
 	p := ReaderPresentation{Status: status, Message: message, Commit: e.Commit, Format: readerFormat}
 	var bugPanels template.HTML
-	if svg != "" && e.Report != nil {
+	if svg != "" && e.Report != nil && e.Report.Reader.Display == nil {
 		bugPanels = readerBugPanels(e.Report.Reader.BugPaths())
 	}
 	key := readerHash(readerJSON(struct {
@@ -815,8 +831,9 @@ func makeReader(e readerEvidence) readerPage {
 	// The page's own hash versions its URL, so a redesign reaches readers at
 	// once while the evidence keeps its identity (#786).
 	p.Page = base + ".html?h=" + strings.TrimPrefix(readerHash(b.Bytes()), "sha256:")[:16]
+	bounded := e.Report != nil && e.Report.Reader != nil && (len(e.Report.Reader.BugPaths()) > 0 || e.Report.Reader.Display != nil)
 	return boundedBugPage(readerPage{repo: e.Repo, presentation: p, posters: posters, html: b.Bytes(), svg: []byte(svg), poster: []byte(poster), still: []byte(still),
-		evidence: readerJSONHash(e)}, bugPanels != "")
+		evidence: readerJSONHash(e)}, bounded)
 }
 
 func (s *Server) keepReader(e readerEvidence) *ReaderPresentation {

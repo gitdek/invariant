@@ -271,6 +271,9 @@ func TestPreview639FailuresAndRepair(t *testing.T) {
 	if v.Model.Reader.Chart != nil || v.Model.Reader.Limitation == nil || v.Model.Reader.Limitation.Actual != 501 {
 		t.Fatal("large preview lost the existing size limitation")
 	}
+	if v.Model.Reader.Display == nil || v.Model.Reader.Display.Mode != "paths_only" || v.Receipt.Reader.Display == nil {
+		t.Fatal("fresh limited preview lost scoped display evidence")
+	}
 }
 
 func TestPreview639FinalCheckAndSavedInputs(t *testing.T) {

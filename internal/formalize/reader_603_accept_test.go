@@ -454,6 +454,9 @@ func TestReader603Capacity(t *testing.T) {
 			}
 			if n == 501 {
 				s := reader603Limited(t, p, n)
+				if p.Reader.Display == nil || p.Reader.Display.Mode != "paths_only" || p.Reader.Display.Original.Counts["tlc_states"] != int64(n) || p.Reader.Display.Shown.Coverage != "none" {
+					t.Fatal("fresh limitation lost scoped paths-only evidence")
+				}
 				sum := sha256.Sum256([]byte("fixture TLC jar 603"))
 				if s.Limitation.Source.Tool.Image != tc.JavaImage || s.Limitation.Source.Tool.JarSHA256 != fmt.Sprintf("%x", sum) || !p.Ratifiable() || p.Hash != project.ProposalHash(p.Bounds, p.Statements) {
 					t.Fatalf("size limitation changed tool provenance or ratification: %+v", s)
@@ -881,6 +884,9 @@ func TestReader603LargePersistenceAndFinalCheck(t *testing.T) {
 				t.Fatalf("large final draft failed: %+v", res)
 			}
 			saved := reader603Limited(t, res.Proposal, 501)
+			if res.Proposal.Reader.Display == nil || res.Proposal.Reader.Display.Mode != "paths_only" {
+				t.Fatal("final check lost fresh display evidence")
+			}
 			if saved.Fingerprint == first.Fingerprint {
 				t.Fatal("final size limitation reused stale chart fingerprint")
 			}
@@ -915,6 +921,9 @@ func TestReader603LargeChangedInputsInvalidate(t *testing.T) {
 	reader603Write(t, filepath.Join(ws, "proposal.json"), strings.Replace(reader603Draft, `"Limit":"2"`, largeDraft, 1))
 	p, _ := reader603Checked(t, ws, tc)
 	before := reader603Limited(t, p, 501)
+	if p.Reader.Display == nil || p.Reader.Display.Mode != "paths_only" {
+		t.Fatal("fresh limitation lost display evidence")
+	}
 	edits := map[string]func(map[string]any){
 		"model": func(m map[string]any) { m["module_text"] = reader603Model + "\\* changed\n" },
 		"view":  func(m map[string]any) { m["view"] = reader603View + " " },

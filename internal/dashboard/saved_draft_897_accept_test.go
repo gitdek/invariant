@@ -516,7 +516,7 @@ func TestSavedDraft897ComparisonsAndLimitations(t *testing.T) {
 				}
 				saved897Images(t, f.s, &w.Waiting, result.Proposal)
 			} else {
-				if w.Reader == nil || w.Reader.Status != "too_large" || w.Reader.SVG != "" || w.Posters != nil || !strings.Contains(text, "502") || !strings.Contains(text, "500") {
+				if w.Reader == nil || w.Reader.Status != "paths_only" || w.Reader.SVG != "" || w.Posters != nil || !strings.Contains(text, "502") || !strings.Contains(text, "500") || !strings.Contains(text, "coverage") {
 					t.Fatal("too_large lost checked count or fabricated a chart")
 				}
 				if x := reader631GET(f.s, "GET", strings.TrimSuffix(w.SavedDraft.Reader.Page, ".html")+".svg", ""); x.Code == 200 {

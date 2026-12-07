@@ -100,6 +100,8 @@ Modeled proposals, [verification receipts](docs/statecharts.md#verification-rece
 
 [Reader comparisons](docs/statecharts.md#proposal-comparisons) show revisions against the preceding selected proposal and amendments against their captured ratification, with added and removed states and arrows, hidden changes, exact source identities and both checking scopes. Dashboard comparisons draw only when both sources and their combined evidence fit; receipts lead with the final model’s own outcome and give an unavailable comparison its own sentence, with its evidence folded beneath. Equal charts do not establish behavioral equivalence.
 
+When a full chart is unavailable, [scoped displays](docs/statecharts.md#displays-when-the-full-chart-is-unavailable) show an independently checked smaller-bound chart of at most 500 concrete states, or original-bound reachability and known-bug paths only. They name both scopes and coverage without changing verification bounds or verdicts. Comparisons retain both modes and scopes with unavailable deltas whenever either full graph is missing.
+
 Large saved records retain complete alternatives and captured sources in [bounded evidence companions](docs/statecharts.md#reader-limits), validated again when publication or the dashboard recovers them after a restart.
 
 <p align="center">

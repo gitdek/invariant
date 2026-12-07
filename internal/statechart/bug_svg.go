@@ -263,6 +263,9 @@ func (c *Comparison) BugPathsSVG() (string, error) {
 		if s.Limitation != nil {
 			paths = s.Limitation.BugPaths
 		}
+		if s.Display != nil {
+			paths = s.Display.BugPaths
+		}
 		if len(paths) == 0 {
 			continue
 		}
