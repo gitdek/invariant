@@ -106,7 +106,10 @@ func TestDraftReferenceAvailabilityAndNotice927(t *testing.T) {
 	check(saved.Proposal.Documents)
 }
 
-func TestDraftEmptyDocumentCaptureKeepsProposalCommit927(t *testing.T) {
+// A capture with nothing available, supplied or omitted keeps its commit in
+// the run result, and adds nothing to the proposal, so the draft is published
+// exactly as it was before #927 (#911's small-draft pin depends on that).
+func TestDraftEmptyDocumentCaptureKeepsRunCommit927(t *testing.T) {
 	tc, _ := reader603Tools(t)
 	for _, manifest := range []string{"absent", "empty"} {
 		t.Run(manifest, func(t *testing.T) {
@@ -121,6 +124,12 @@ func TestDraftEmptyDocumentCaptureKeepsProposalCommit927(t *testing.T) {
 				t.Helper()
 				if d == nil || d.Commit != commit || len(d.Available)+len(d.Supplied)+len(d.Omissions) != 0 {
 					t.Fatalf("empty capture lost its provenance: %+v", d)
+				}
+			}
+			none := func(what string, d *formalize.Documents) {
+				t.Helper()
+				if d != nil {
+					t.Fatalf("an empty capture changed the %s: %+v", what, d)
 				}
 			}
 			form := formalize.Formalizer{Toolchain: tc, Timeout: time.Minute, Backend: comparison648Agent{run: func(_ context.Context, job synth.Job) (synth.Usage, error) {
@@ -139,22 +148,22 @@ func TestDraftEmptyDocumentCaptureKeepsProposalCommit927(t *testing.T) {
 					t.Fatalf("draft failed: %+v, %v", res, err)
 				}
 				check(res.Documents)
-				check(res.Proposal.Documents)
+				none("formalizer's proposal", res.Proposal.Documents)
 				return res, err
 			}}
 			r.gh.open(927, "gitdek", "Start a project", "/invariant solve")
 			r.poll()
 			post := r.expect(927, KindProposal, LabelProposal)
-			check(post.Marker.Proposal.Documents)
-			if strings.Contains(post.Comment.Body, "Documents not read") {
-				t.Fatal("empty capture invented an omission")
+			none("published proposal", post.Marker.Proposal.Documents)
+			if strings.Contains(post.Comment.Body, "Documents not read") || strings.Contains(post.Comment.Body, commit) {
+				t.Fatal("empty capture invented an omission or changed the published proposal")
 			}
 			var saved formalize.Result
 			if err := json.Unmarshal(savedDocuments927(t, r, 927), &saved); err != nil {
 				t.Fatal(err)
 			}
 			check(saved.Documents)
-			check(saved.Proposal.Documents)
+			none("saved proposal", saved.Proposal.Documents)
 		})
 	}
 }

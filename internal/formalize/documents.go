@@ -51,9 +51,14 @@ func (d *Documents) Record() *Documents {
 	return &r
 }
 
-// ProposalRecord preserves a capture's source commit even when no paths were
-// supplied or omitted. Legacy proposals without a capture retain nil metadata.
+// ProposalRecord is the record a proposal carries. A capture with nothing
+// available, supplied or omitted adds nothing to the proposal, so such a draft
+// is published exactly as it was before #927; its run result keeps the
+// commit. Legacy proposals without a capture retain nil metadata too.
 func (d *Documents) ProposalRecord() *Documents {
+	if d == nil || len(d.Available)+len(d.Supplied)+len(d.Omissions) == 0 {
+		return nil
+	}
 	return d.Record()
 }
 
