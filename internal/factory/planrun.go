@@ -310,15 +310,9 @@ func (f *Factory) postsOn(ctx context.Context, n int) ([]Post, error) {
 	if err != nil {
 		return nil, err
 	}
-	var posts []Post
-	for _, c := range comments {
-		p, ok, err := f.draftPost(ctx, n, c)
-		if err != nil {
-			return nil, err
-		}
-		if ok {
-			posts = append(posts, p)
-		}
+	posts, err := f.draftPosts(ctx, n, comments)
+	if err != nil {
+		return nil, err
 	}
 	return posts, nil
 }
