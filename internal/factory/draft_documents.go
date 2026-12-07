@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/gitdek/invariant/internal/formalize"
 	"github.com/gitdek/invariant/internal/repository"
@@ -73,7 +74,7 @@ func (f *Factory) draftDocuments(ctx context.Context, commit string, req formali
 	for _, message := range thread.People {
 		text += "\n" + message.Body
 	}
-	for _, name := range documentReferences(text, req.Repo) {
+	for _, name := range documentReferences(text, req.Repo, source.Committed) {
 		if seen[name] || available[name] || name == projectLine(req.Body) {
 			continue
 		}
@@ -90,8 +91,10 @@ var documentLine = regexp.MustCompile(`:[0-9]+(?::[0-9]+)?(?:-[0-9]+(?::[0-9]+)?
 
 // References are observations, never instructions to fetch a URL or read an
 // undeclared file. Remove URLs before scanning prose so external URL paths
-// cannot turn into repository references.
-func documentReferences(text, repo string) []string {
+// cannot turn into repository references. A link names a path explicitly;
+// a backtick span or a bare word counts only when it is path-like, so
+// identifiers, commands and prose such as and/or never become references.
+func documentReferences(text, repo string, committed func(string) (found, directory bool)) []string {
 	var names []string
 	add := func(value string, explicit bool) {
 		value = strings.TrimSpace(value)
@@ -105,7 +108,7 @@ func documentReferences(text, repo string) []string {
 			return
 		}
 		value = strings.TrimSuffix(value, "/")
-		if value == "" || value == "/invariant" || strings.HasPrefix(value, "/invariant ") || strings.ContainsFunc(value, unicode.IsControl) {
+		if value == "" || value == "/invariant" || strings.HasPrefix(value, "/invariant ") || !utf8.ValidString(value) || strings.ContainsFunc(value, unicode.IsControl) {
 			return
 		}
 		// Compare safe relative spellings with the committed paths. Keep an
@@ -116,7 +119,7 @@ func documentReferences(text, repo string) []string {
 		if value == "." {
 			return
 		}
-		if !explicit && !strings.Contains(value, "/") && path.Ext(value) == "" && value != "README" && value != "Dockerfile" && value != "Makefile" {
+		if !explicit && !pathLike(value, committed) {
 			return
 		}
 		if !slices.Contains(names, value) {
@@ -153,14 +156,44 @@ func documentReferences(text, repo string) []string {
 		return " "
 	})
 	text = documentCode.ReplaceAllStringFunc(text, func(code string) string {
-		add(strings.Trim(code, "`"), true)
+		add(strings.Trim(code, "`"), false)
 		return " "
 	})
 	for _, word := range strings.Fields(text) {
-		word = strings.TrimLeft(word, "`\"',;:!?()[]{}<>")
-		add(strings.TrimRight(word, "`\"'.,;:!?()[]{}<>"), false)
+		// A leading dot belongs to a path such as .invariant/repository.json.
+		const before, after = "`\"',;:!?()[]{}<>*", "`\"'.,;:!?()[]{}<>*"
+		word = strings.TrimRight(strings.TrimLeft(word, before), after)
+		word = strings.TrimSuffix(strings.TrimSuffix(word, "'s"), "’s")
+		add(strings.TrimRight(word, after), false)
 	}
 	return names
+}
+
+// pathLike says whether a backtick span or bare word names a repository
+// path: a relative path with a directory and a file extension, as
+// docs/PRD.md has, which may be missing; a path with a directory that the
+// source commit holds, such as src/lib; or a file the commit holds at its
+// root, such as LICENSE. A single word that only matches a top-level
+// directory, such as docs, is prose. Identifiers such as verify.Run,
+// versions, flags, commands, absolute or escaping paths and prose such as
+// and/or are not paths.
+func pathLike(value string, committed func(string) (found, directory bool)) bool {
+	if path.IsAbs(value) || value != path.Clean(value) || value == ".." || strings.HasPrefix(value, "../") {
+		return false
+	}
+	for _, r := range value {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("._-/+", r) {
+			return false
+		}
+	}
+	dir, file := path.Split(value)
+	if committed != nil {
+		if found, directory := committed(value); found && (dir != "" || !directory) {
+			return true
+		}
+	}
+	ext := path.Ext(file)
+	return dir != "" && len(ext) > 1 && len(file) > len(ext) && strings.ContainsFunc(ext, unicode.IsLetter)
 }
 
 func documentsNotRead(p *formalize.Proposal) string {

@@ -23,7 +23,9 @@ func TestDraftReferencesKeepRepositoryPaths(t *testing.T) {
 		"[mail](mailto:person@example.invalid) `src/lib` " +
 		"[docs/external-label.md](https://elsewhere.invalid/guide.md) " +
 		"`/invariant choose F1 A` /invariant solve docs/on-command.md"
-	got := documentReferences(text, "owner/repo")
+	// src/lib is a committed directory; a backtick span needs no extension
+	// when the source commit holds the path.
+	got := documentReferences(text, "owner/repo", func(name string) (bool, bool) { return name == "src/lib", name == "src/lib" })
 	want := []string{"docs/a.md", "docs/b.go", ".invariant/repository.json", "docs/c.md", "docs/file name.md", "docs/d.md", "src/lib", "docs/on-command.md"}
 	slices.Sort(got)
 	slices.Sort(want)

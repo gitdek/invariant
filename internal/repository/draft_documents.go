@@ -22,6 +22,20 @@ type DraftDocuments struct {
 	Commit    string          `json:"commit"`
 	Documents []DraftDocument `json:"documents,omitempty"`
 	Omissions []DraftOmission `json:"omissions,omitempty"`
+	// tree is every path the commit holds, so a reference that only looks
+	// like a path can be told from a committed file or directory.
+	tree map[string]treeEntry
+}
+
+// Committed reports whether the source commit has an entry at name, and
+// whether that entry is a directory. It reads nothing: references are
+// compared with the tree, never fetched.
+func (d *DraftDocuments) Committed(name string) (found, directory bool) {
+	if d == nil {
+		return false, false
+	}
+	e, ok := d.tree[name]
+	return ok, ok && e.directory()
 }
 
 type DraftDocument struct {
@@ -50,7 +64,7 @@ func ReadDraftDocuments(ctx context.Context, checkout, commit string) (*DraftDoc
 		return nil, err
 	}
 	s := &Snapshot{commit: commit, checkout: checkout, entries: entries}
-	d := &DraftDocuments{Commit: commit}
+	d := &DraftDocuments{Commit: commit, tree: entries}
 	data, reason, err := s.draftText(ctx, Path)
 	if err != nil {
 		return nil, err
