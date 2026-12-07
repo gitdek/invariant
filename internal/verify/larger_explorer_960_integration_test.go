@@ -60,6 +60,29 @@ func TestAnyGoExplorerGetsTheCheckOneSizeLarger960(t *testing.T) {
 	}
 }
 
+// The log buffer example itself, whose explorer tries every step through
+// Try, gets the very check one size larger in a copy with its explorer
+// renamed as it gets in explore.go (#960).
+func TestTheLogBufferExampleRenamedGetsTheCheckOneSizeLarger960(t *testing.T) {
+	const example = "../../examples/03-log-buffer"
+	baseline := run(t, copyProject(t, example, nil))
+	if !baseline.Passed || !baseline.EverySize() || baseline.Larger == nil || !baseline.Larger.Required {
+		t.Fatalf("with explore.go, the example should be proved at every size: passed %v, larger %+v", baseline.Passed, baseline.Larger)
+	}
+	dir := copyProject(t, example, nil)
+	pkg := filepath.Join(dir, "logbuffer")
+	if err := os.Rename(filepath.Join(pkg, "explore.go"), filepath.Join(pkg, "environment.go")); err != nil {
+		t.Fatal(err)
+	}
+	r := run(t, dir)
+	if r.Larger == nil || !reflect.DeepEqual(*r.Larger, *baseline.Larger) {
+		t.Fatalf("larger %+v; want the check explore.go gets: %+v", r.Larger, baseline.Larger)
+	}
+	if !r.Passed || !r.EverySize() {
+		t.Errorf("passed %v, claim %q; want proved at every size", r.Passed, r.Claim())
+	}
+}
+
 // An explorer that names no constant after one of its bounds can't be made
 // one size larger. The gate claims nothing there, as before, and fails
 // nothing, but the receipt now says why rather than nothing (#960).

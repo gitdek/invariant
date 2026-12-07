@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/gitdek/invariant/internal/project"
 )
 
 // The check one size larger finds a Go explorer by what its package
@@ -68,6 +70,50 @@ func TestGoLargerFindsTheExplorerAndItsBounds960(t *testing.T) {
 				t.Errorf("rewritten:\n%v\nwant:\n%v", rewritten, tc.want)
 			}
 		})
+	}
+}
+
+// The log buffer example's own explorer, which tries every step through Try,
+// renamed in a copy: the gate finds it, and makes it one size larger just as
+// it makes explore.go (#960).
+func TestGoLargerFindsTheExampleRenamed960(t *testing.T) {
+	p, err := project.Load("../../examples/03-log-buffer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, sizes := largerBounds(p.Lock.Bounds)
+	entries, err := os.ReadDir(p.CodeDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkg := t.TempDir()
+	var src []byte
+	for _, e := range entries {
+		b, err := os.ReadFile(filepath.Join(p.CodeDir(), e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		name := e.Name()
+		if name == "explore.go" {
+			name, src = "environment.go", b
+		}
+		if err := os.WriteFile(filepath.Join(pkg, name), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if src == nil {
+		t.Fatal("the example has no explore.go to rename")
+	}
+	if got, err := FindGoExplorer(pkg); err != nil || !reflect.DeepEqual(got, GoExplorer{Files: []string{"environment.go"}, Init: true, Try: true}) {
+		t.Fatalf("FindGoExplorer = %+v, %v; want Init and Try in environment.go", got, err)
+	}
+	got, reason := goLarger(pkg, sizes)
+	if reason != "" {
+		t.Fatalf("the gate can't make the explorer larger: %s", reason)
+	}
+	want := largerExplorer(src, sizes)
+	if len(got) != 1 || string(got["environment.go"]) != string(want) || string(want) == string(src) {
+		t.Errorf("rewritten %d files, environment.go:\n%s\nwant:\n%s", len(got), got["environment.go"], want)
 	}
 }
 
