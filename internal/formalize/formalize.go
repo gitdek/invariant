@@ -61,6 +61,14 @@ type Revision struct {
 	By     string `json:"by"` // the login of the person whose comment asked for it
 }
 
+// Mistake keeps the issue's words beside the bugs planted for them, or the
+// reason none was planted. It explains the proposal; it is not a statement.
+type Mistake struct {
+	Says   string   `json:"says"`
+	Bugs   []string `json:"bugs,omitempty"`
+	Reason string   `json:"reason,omitempty"`
+}
+
 // Draft is what the formalizing agent writes to proposal.json: forks to ask,
 // or a project to ratify. Its statements carry no pins; the factory pins
 // them.
@@ -71,6 +79,7 @@ type Draft struct {
 	Package    string              `json:"package"` // the code's package name
 	Bounds     map[string]string   `json:"bounds"`
 	Statements []project.Statement `json:"statements"`
+	Mistakes   []Mistake           `json:"mistakes,omitempty"`
 	Forks      []Fork              `json:"forks,omitempty"`
 	// Revised is each decided fork that a person's later comment changed,
 	// with the option the draft follows instead. The factory records it as
@@ -272,6 +281,42 @@ func (d Draft) validateNames() error {
 	return nil
 }
 
+// validateMistakes checks the record, not its completeness against the issue
+// or whether a bug faithfully models the mistake. A person checks those.
+func (d Draft) validateMistakes() error {
+	kinds := map[string]string{}
+	for _, s := range d.Statements {
+		kinds[s.Name] = s.Kind
+	}
+	for i, m := range d.Mistakes {
+		entry := fmt.Sprintf("mistake %d %q", i+1, m.Says)
+		switch {
+		case strings.TrimSpace(m.Says) == "":
+			return fmt.Errorf("%s: says must contain the issue's mistake text", entry)
+		case len(m.Bugs) == 0 && strings.TrimSpace(m.Reason) == "":
+			return fmt.Errorf("%s: needs bugs or a nonblank reason for planting none", entry)
+		case len(m.Bugs) > 0 && m.Reason != "":
+			return fmt.Errorf("%s: supply bugs or a reason, not both", entry)
+		}
+		seen := map[string]bool{}
+		for j, name := range m.Bugs {
+			ref := fmt.Sprintf("%s: bug reference %d %q", entry, j+1, name)
+			switch {
+			case strings.TrimSpace(name) == "":
+				return fmt.Errorf("%s is blank", ref)
+			case seen[name]:
+				return fmt.Errorf("%s is repeated", ref)
+			case kinds[name] == "":
+				return fmt.Errorf("%s is not a declared statement", ref)
+			case kinds[name] != project.Bug:
+				return fmt.Errorf("%s names a %s statement, not a bug", ref, kinds[name])
+			}
+			seen[name] = true
+		}
+	}
+	return nil
+}
+
 // Pin validates the proposal's statements against its module, records each
 // one's pin, and hashes the whole proposal. An amendment that carries its
 // target's baseline is pinned against that lock's statements.
@@ -294,6 +339,9 @@ func (p *Proposal) Pin() error {
 // carried bug is the lock's when its name, its words, what it must break
 // and its pin are all the lock's.
 func (p *Proposal) PinAmending(amended []project.Statement) error {
+	if err := p.validateMistakes(); err != nil {
+		return err
+	}
 	if name, err := tla.ModuleName(p.ModuleText); err != nil || name != p.Module {
 		if err != nil && !strings.Contains(err.Error(), "no MODULE header") {
 			return fmt.Errorf("%s.tla: %w", p.Module, err)
@@ -405,6 +453,9 @@ var Languages = map[string]string{
 func (p *Proposal) Write(dir, request string, ratified *project.Ratification) error {
 	if len(p.Forks) != 0 {
 		return fmt.Errorf("alternatives are not a selected project")
+	}
+	if err := p.validateMistakes(); err != nil {
+		return err
 	}
 	if p.Reader != nil {
 		if err := p.ValidateReader(); err != nil {

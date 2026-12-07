@@ -39,6 +39,33 @@ Under [#944's ratified plan](../.invariant/plans/issue-944.json), saving measure
 
 Existing-Python driver writers receive the embedded `invariant_observe.py` interface and use `replay(start, steps)` for every selected invocation's current-bug obligations ([#935's ratified plan](../.invariant/plans/issue-935.json)). The read-only review stages the surrounding application at its original application-relative paths and supplies a fresh collector copy. Collector copies never ship as application code. Writers are told never to reach into `invariant_observe`, its frames, objects, closures, builtins, modules, descriptors, output files or the process's exit. Reviewers must report any such tampering, because the collector shares the driver's process and review is the check against it (D-0483). Review also traces real entries, selected calls, exact replay prefixes, read-back and `Refusal` declarations. Receipts retain each execution and checked bug/invocation result independently of sampling; missing dispatch and unsupported bindings fail at execution, and temporal bugs remain unavailable.
 
+### Listed mistakes
+
+Under [#947's ratified plan](../.invariant/plans/issue-947.json), modeled drafting transcribes every mistake listed in the issue into an optional `mistakes` array in `proposal.json`. Each `says` keeps the issue's exact words, including punctuation and line breaks, in its original order. New proposals, revisions, amendments and existing-code checks follow the same guidance. Each modeled option keeps its own complete array inside `preview.model`, since alternatives can plant different bugs or omit different faults.
+
+Each entry supplies exactly one disposition: `bugs`, with one or more distinct names of this candidate's bug statements, or a nonblank `reason` explaining why no bug was planted for that mistake. For example, an issue that lists an unchecked append and a lost handoff can yield this part of a proposal:
+
+```json
+"mistakes": [
+  {
+    "says": "Accepting another item when the buffer is already full.",
+    "bugs": ["PutWhenFull", "RetryWhenFull"]
+  },
+  {
+    "says": "Dropping an item when handing it to the shipper.",
+    "reason": "This model has no shipper handoff; no bug is planted for this mistake."
+  }
+]
+```
+
+Here `PutWhenFull` and `RetryWhenFull` must both be declared with `kind: "bug"` in the same candidate's statements. A bug may be referenced by more than one mistake, but cannot repeat within one entry. The drafting prompt requires planting each bug in the step and at the moment the issue describes. An omission stays visible for a person to assess. If the issue lists no mistakes, `mistakes` can be absent or empty: drafting still adds known bugs for the important invariants, including the mistakes existing code's tests guard against.
+
+The drafting check, independent final check and saved-proposal validation share the same record validation. They reject blank `says`, neither bugs nor a nonblank reason, both bugs and a reason, and blank, repeated, undefined or non-bug statement references. Refusals identify the entry by position and wording and name the offending reference and its position where applicable. For example, `{"says":"Appending too late.","bugs":["WithinCap"]}` is refused if `WithinCap` is an invariant; `{"says":"Dropping a handoff."}` needs a disposition. Option failures also identify their fork and option, and one check reports the independent options' failures together.
+
+Ordinary and compact proposal, amendment and modeled-option comments display the whole ordered record, pairing each entry with its bug names or explicit omission reason. Wording is escaped as literal text, including Markdown, HTML, table separators and line breaks. This is indispensable decision text: an oversized record is refused under the existing comment and expanded-marker limits, never clipped to offer partial ratification. Saved results, inline markers, saved-draft references, preview exports and revision inputs retain the complete record. A matching saved-payload digest does not excuse an invalid record.
+
+The array explains a proposal; it is not part of a statement, a ratified lock or the statement proposal hash, and it changes no proof checks. Proposals without it keep their behavior. Validation checks what was recorded, not whether every issue mistake was recorded or whether a bug faithfully models it. Before choosing an option or ratifying, a person compares the full transcription with the issue, inspects each bug's modeled step and moment, and assesses every omission reason. A passing record check makes no completeness or fidelity claim.
+
 ## Compact publication
 
 [#911's ratified plan](../.invariant/plans/issue-911.json) adds `watch -dashboard-url BASE`, with no default. Pass the HTTP(S) address of a dashboard that serves the watched repository, for example `invariant watch -repo OWNER/NAME -dashboard-url https://dashboard.example`. The installation supplies this address; no public deployment is assumed. Omitted and explicitly empty values keep overflow refused. A nonempty value must be an absolute HTTP(S) base whose host is a DNS name or an IP address, without credentials, query or fragment, and is validated before work. Deterministic links escape locator components without contacting the dashboard, and keep a path prefix the base carries. The dashboard answers at the root of its address, so [a base with a prefix needs a proxy that maps both ways](dashboard.md#saved-draft-evidence).
