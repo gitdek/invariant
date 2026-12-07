@@ -573,11 +573,14 @@ func (s Sandbox) checkRepository(parent context.Context, root string, plan *Plan
 			var out []byte
 			var err error
 			if goRuntime {
-				var hidden []string
-				if file, fileErr := goAcceptanceFile(part, test.File); fileErr == nil {
-					hidden = goAddedTestsIn(addedTests[part.Name], path.Dir(file))
+				// The pinned test's binary hides the Go test files the build
+				// added to its package (#870), so a file that can't be placed
+				// in its part stops the check rather than building with them.
+				file, fileErr := goAcceptanceFile(part, test.File)
+				if fileErr != nil {
+					return result, fmt.Errorf("accept %s: %w", test.Identity(), fileErr)
 				}
-				evidence, out, err = runRepositoryGoAcceptance(execution, part, invocation, transport, hidden...)
+				evidence, out, err = runRepositoryGoAcceptance(execution, part, invocation, transport, goAddedTestsIn(addedTests[part.Name], path.Dir(file))...)
 				var without *goWithoutAddedTests
 				if errors.As(err, &without) && execution.Err() == nil {
 					// The pinned test fails as judged: what it needs is only
