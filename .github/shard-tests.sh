@@ -23,9 +23,10 @@
 # and a stale table only costs balance. Outside GitHub Actions, set
 # GITHUB_JOB to deal as a job does.
 #
-# To refresh the table, read the job's shard logs from a few recent pull
-# requests' runs. Each ends with the shard's slowest tests, in the seconds
-# the table counts. Write each test whose median is 10 seconds or more.
+# The factory can't change .github/, so the table is refreshed by hand, from
+# the job's shard logs of a few recent pull requests' runs. Each ends with
+# the shard's slowest tests, in the seconds the table counts. Write each
+# test whose median is 10 seconds or more.
 set -euo pipefail
 export LC_ALL=C
 
@@ -101,11 +102,15 @@ echo "Shard $shard runs $(printf '%s\n' "$mine" | grep -c . || true) of $(printf
 # Each package's share writes go test's JSON, which keeps every event's time.
 # Its output, build output included, is printed as go test would print it,
 # and then the shard's slowest tests, so a test that grows shows in CI's log
-# (#436): the 20 slowest, and any other of 10 seconds or more, in the seconds
-# the table counts. A test's seconds run from its start to its end, its
-# parallel subtests included and any wait to run beside others left out, and
-# top-level tests that run in parallel split the time they took together in
-# proportion.
+# (#436): the 20 slowest, any other of 10 seconds or more, and any that
+# hadn't finished when its package stopped, as a timeout stops it, in the
+# seconds the table counts. A test's seconds run from its start to the line
+# that gives its result, its parallel subtests included and any wait to run
+# beside others left out, and top-level tests that run in parallel split the
+# time they took together in proportion. The JSON's result for a test comes
+# only with the line after that one, which for a parallel test can be long
+# after it ended. A test that hasn't finished counts to its package's last
+# event, and one still waiting to run beside others isn't listed.
 events=$(mktemp -d)
 trap 'rm -rf "$events"' EXIT
 pids=() pkgs=()
@@ -128,7 +133,8 @@ done
 # shellcheck disable=SC2016 # jq's program, with jq's variables
 seconds='
   def secs: (.[0:19] + "Z" | fromdateiso8601) + ((capture("^.{19}[.](?<f>[0-9]+)") | "0." + .f | tonumber) // 0);
-  [.[] | select(.Test != null and (.Test | contains("/") | not))]
+  (map(.Time // empty) | last) as $last
+  | [.[] | select(.Test != null and (.Test | contains("/") | not))]
   | group_by(.Test)
   | map(.[0].Test as $test
       | reduce .[] as $e ({test: $test};
@@ -136,8 +142,12 @@ seconds='
           elif $e.Action == "pause" then .pause //= ($e.Time | secs)
           elif $e.Action == "cont" then .cont //= ($e.Time | secs)
           elif $e.Action == "pass" or $e.Action == "fail" or $e.Action == "skip" then .end = ($e.Time | secs) | .action = $e.Action
+          elif $e.Action == "output" and ($e.Output // "" | startswith("--- PASS: " + $test + " ") or startswith("--- FAIL: " + $test + " ") or startswith("--- SKIP: " + $test + " ")) then .reported = ($e.Time | secs)
           else . end)
-      | select(.run != null and .end != null)
+      | select(.run != null)
+      | if .action != null then .end = (.reported // .end)
+        elif .pause != null and .cont == null then empty
+        else .end = ($last | secs) | .action = "unfinished" end
       | .parallel = (.pause != null and .cont != null)
       | .span = .end - .run - (if .parallel then .cont - .pause else 0 end))
   | map(select(.parallel)) as $parallel
@@ -149,11 +159,15 @@ if [ "${#pkgs[@]}" -gt 0 ]; then
   echo "The shard's slowest tests, in seconds:"
   # awk reads all its input, where head would close the pipe on sort, which
   # Ubuntu 26.04's sort reports as a failure (#482). The report is only
-  # read, so a report that can't be made doesn't fail tests that passed.
-  i=0
-  while [ "$i" -lt "${#pkgs[@]}" ]; do
-    i=$((i + 1))
-    jq -rs --arg pkg "$(dir "${pkgs[i - 1]}")" "$seconds" "$events/$i.json"
-  done | sort -t $'\t' -k1,1nr -k3,3 -k4,4 | awk 'NR <= 20 || $1 >= 10' || echo "The shard's slowest tests couldn't be read." >&2
+  # read, so a report that can't be made doesn't fail tests that passed,
+  # and it says so when any package's part of it can't be.
+  {
+    i=0 made=0
+    while [ "$i" -lt "${#pkgs[@]}" ]; do
+      i=$((i + 1))
+      jq -rs --arg pkg "$(dir "${pkgs[i - 1]}")" "$seconds" "$events/$i.json" && made=$((made + 1))
+    done
+    [ "$made" -eq "${#pkgs[@]}" ]
+  } | sort -t $'\t' -k1,1nr -k3,3 -k4,4 | awk 'NR <= 20 || $1 >= 10 || $2 == "unfinished"' || echo "The shard's slowest tests couldn't all be read." >&2
 fi
 exit $status

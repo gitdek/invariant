@@ -1,6 +1,7 @@
 package ci
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -121,7 +122,8 @@ func TestFourShardsRunEveryTestOnce(t *testing.T) {
 // file "tests" lists its top-level tests, a line each, "tagged" the ones a
 // build tag adds, and "events", if there is one, the JSON that go test -json
 // prints when it runs. Without one, each test it runs prints "ran PACKAGE
-// TEST". It notes each call.
+// TEST". A file "fails" makes its run, though not its list, exit 1, as go
+// test does when a test fails. It notes each call.
 const fakeGo = `#!/usr/bin/env bash
 set -eu
 printf '%s\n' "$*" >> "$FAKE_GO/calls"
@@ -145,7 +147,9 @@ names() {
 if [ -n "$list" ]; then
   names | { grep -E -- "$list" || true; }
   printf 'ok  \t%s\t0.01s\n' "$pkg"
-elif [ -f "$FAKE_GO/$pkg/events" ]; then
+  exit 0
+fi
+if [ -f "$FAKE_GO/$pkg/events" ]; then
   cat "$FAKE_GO/$pkg/events"
 else
   names | { grep -E -- "$run" || true; } | while read -r test; do
@@ -154,6 +158,7 @@ else
     printf '{"Time":"2026-12-07T00:00:01Z","Action":"pass","Test":"%s","Elapsed":1}\n' "$test"
   done
 fi
+[ ! -f "$FAKE_GO/$pkg/fails" ] || exit 1
 `
 
 // shardRig runs a copy of the shard script, with a cost table of its own
@@ -208,16 +213,28 @@ func (r *shardRig) table(text string) {
 	r.write(path, text)
 }
 
-// run runs shard k, such as "1/2", with args, and returns its output.
-func (r *shardRig) run(k string, args ...string) string {
+// shard runs shard k, such as "1/2", with args, and returns its output and
+// its exit status.
+func (r *shardRig) shard(k string, args ...string) (string, int) {
 	r.t.Helper()
 	cmd := exec.Command("bash", append([]string{r.script, k}, args...)...)
 	cmd.Env = append(os.Environ(), "PATH="+r.fake+string(os.PathListSeparator)+os.Getenv("PATH"), "FAKE_GO="+r.fake, "GITHUB_JOB="+r.job)
 	out, err := cmd.CombinedOutput()
-	if err != nil {
+	var exit *exec.ExitError
+	if err != nil && !errors.As(err, &exit) {
 		r.t.Fatalf("shard %s: %v\n%s", k, err, out)
 	}
-	return string(out)
+	return string(out), cmd.ProcessState.ExitCode()
+}
+
+// run runs shard k, which must pass, and returns its output.
+func (r *shardRig) run(k string, args ...string) string {
+	r.t.Helper()
+	out, status := r.shard(k, args...)
+	if status != 0 {
+		r.t.Fatalf("shard %s exited %d:\n%s", k, status, out)
+	}
+	return out
 }
 
 // deal runs each of n shards with args, and returns the shard each test ran
@@ -304,14 +321,29 @@ func TestEveryTestRunsInOneShardWhateverTheCostTable(t *testing.T) {
 // them are the same, whichever order the packages are named in.
 func TestTwoDealsOfTheSameTestsAndTableAreTheSame(t *testing.T) {
 	packages, _ := twoPackages()
-	r := newShardRig(t, packages)
-	r.table("integration one TestOneBravo 300\nintegration one TestOneDelta 200\nintegration two TestTwoGolf 120\nintegration two TestTwoAlpha 120\n")
-	first := r.deal(3, "--", "./one/", "./two/")
-	if again := r.deal(3, "--", "./one/", "./two/"); !maps.Equal(again, first) {
-		t.Errorf("the same tests and table were dealt %v, then %v", first, again)
-	}
-	if reversed := r.deal(3, "--", "./two/", "./one/"); !maps.Equal(reversed, first) {
-		t.Errorf("the same tests and table were dealt %v, then with the packages named the other way round %v", first, reversed)
+	for _, c := range []struct {
+		name     string
+		packages map[string][]string
+		table    string
+		n        int
+	}{
+		{"a table", packages, "integration one TestOneBravo 300\nintegration one TestOneDelta 200\nintegration two TestTwoGolf 120\nintegration two TestTwoAlpha 120\n", 3},
+		// Every test costs the same, so only their packages and names
+		// order them. Taken in the order the packages are named, ./two/'s
+		// tests would be dealt first, and the shards would swap tests.
+		{"no table", map[string][]string{"one": {"TestOneAlpha", "TestOneBravo", "TestOneCharlie"}, "two": {"TestTwoDelta", "TestTwoEcho", "TestTwoFoxtrot"}}, "", 2},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newShardRig(t, c.packages)
+			r.table(c.table)
+			first := r.deal(c.n, "--", "./one/", "./two/")
+			if again := r.deal(c.n, "--", "./one/", "./two/"); !maps.Equal(again, first) {
+				t.Errorf("the same tests and table were dealt %v, then %v", first, again)
+			}
+			if reversed := r.deal(c.n, "--", "./two/", "./one/"); !maps.Equal(reversed, first) {
+				t.Errorf("the same tests and table were dealt %v, then with the packages named the other way round %v", first, reversed)
+			}
+		})
 	}
 }
 
@@ -397,26 +429,48 @@ func TestShardFlagsReachGoTest(t *testing.T) {
 }
 
 // Each shard's log ends with its slowest tests in the seconds the table
-// counts: from each test's start to its end, its parallel subtests in and
-// any wait to run beside others out, and tests that run in parallel split
-// the time they took together. That's the 20 slowest, and any other of 10
-// seconds or more.
+// counts: from each test's start to the line that gives its result, its
+// parallel subtests in and any wait to run beside others out, and tests
+// that run in parallel split the time they took together. That's the 20
+// slowest, any other of 10 seconds or more, and any that hadn't finished
+// when its package stopped, counted to the package's last event.
 func TestTheSlowestTestsAreCountedAsTheTableCountsThem(t *testing.T) {
 	// Times are written as go test writes them on a laptop in New York in
 	// December, to the microsecond.
-	event := func(at float64, action, test string) string {
+	stamp := func(at float64) string {
 		whole := int(at)
-		return fmt.Sprintf(`{"Time":"2026-12-07T09:%02d:%02d.%06d-05:00","Action":%q,"Package":"example.invalid/x","Test":%q}`+"\n",
-			whole/60, whole%60, int((at-float64(whole))*1e6+0.5), action, test)
+		return fmt.Sprintf("2026-12-07T09:%02d:%02d.%06d-05:00", whole/60, whole%60, int((at-float64(whole))*1e6+0.5))
 	}
-	one := event(0, "run", "TestSerial") + event(10.25, "pass", "TestSerial") +
+	event := func(at float64, action, test string) string {
+		return fmt.Sprintf(`{"Time":%q,"Action":%q,"Package":"example.invalid/x","Test":%q}`+"\n", stamp(at), action, test)
+	}
+	// output is a line test prints, or the package when test is "".
+	output := func(at float64, test, line string) string {
+		if test == "" {
+			return fmt.Sprintf(`{"Time":%q,"Action":"output","Package":"example.invalid/x","Output":%q}`+"\n", stamp(at), line+"\n")
+		}
+		return fmt.Sprintf(`{"Time":%q,"Action":"output","Package":"example.invalid/x","Test":%q,"Output":%q}`+"\n", stamp(at), test, line+"\n")
+	}
+	one := event(0, "run", "TestSerial") + output(10.25, "TestSerial", "--- PASS: TestSerial (10.25s)") + event(10.25, "pass", "TestSerial") +
 		event(10.25, "run", "TestParallelLong") + event(10.25, "pause", "TestParallelLong") +
 		event(10.25, "run", "TestParent") + event(10.25, "run", "TestParent/a") + event(10.25, "pause", "TestParent/a") +
-		event(10.5, "cont", "TestParent/a") + event(40.25, "pass", "TestParent/a") + event(40.25, "pass", "TestParent") +
+		event(10.5, "cont", "TestParent/a") + output(40.25, "TestParent/a", "    --- PASS: TestParent/a (29.75s)") + event(40.25, "pass", "TestParent/a") +
+		output(40.25, "TestParent", "--- PASS: TestParent (0.00s)") + event(40.25, "pass", "TestParent") +
 		event(40.25, "run", "TestParallelShort") + event(40.25, "pause", "TestParallelShort") +
+		// TestWaiting never got its turn to run beside the others, so it
+		// held nothing.
+		event(40.25, "run", "TestWaiting") + event(40.25, "pause", "TestWaiting") +
 		event(40.25, "cont", "TestParallelLong") + event(40.25, "cont", "TestParallelShort") +
-		event(70.25, "pass", "TestParallelShort") + event(100.25, "fail", "TestParallelLong") +
-		event(100.25, "run", "TestUnfinished")
+		// The JSON gives a test's result only when the line after its
+		// result's line comes, as go test writes it, so TestParallelShort,
+		// which ended at 70.25, passes at 100.25, with TestParallelLong's
+		// line.
+		output(70.25, "TestParallelShort", "--- PASS: TestParallelShort (30.00s)") +
+		output(100.25, "TestParallelLong", "--- FAIL: TestParallelLong (60.00s)") + event(100.25, "pass", "TestParallelShort") +
+		event(100.25, "fail", "TestParallelLong") +
+		// TestUnfinished was still running when its package timed out.
+		event(100.25, "run", "TestUnfinished") + output(101, "TestUnfinished", "panic: test timed out after 1m41s") +
+		output(101.25, "", "FAIL\texample.invalid/x\t101.250s") + fmt.Sprintf(`{"Time":%q,"Action":"fail","Package":"example.invalid/x","Elapsed":101.25}`+"\n", stamp(101.25))
 	var two strings.Builder
 	var twoTests []string
 	for i := range 25 {
@@ -429,7 +483,7 @@ func TestTheSlowestTestsAreCountedAsTheTableCountsThem(t *testing.T) {
 		twoTests = append(twoTests, test)
 	}
 	r := newShardRig(t, map[string][]string{
-		"one": {"TestParallelLong", "TestParallelShort", "TestParent", "TestSerial", "TestUnfinished"},
+		"one": {"TestParallelLong", "TestParallelShort", "TestParent", "TestSerial", "TestUnfinished", "TestWaiting"},
 		"two": twoTests,
 	})
 	r.write(filepath.Join(r.fake, "one", "events"), one)
@@ -443,7 +497,7 @@ func TestTheSlowestTestsAreCountedAsTheTableCountsThem(t *testing.T) {
 	for i := range 22 {
 		want += fmt.Sprintf("12\tpass\ttwo\tTestTwo%02d\n", i)
 	}
-	want += "10.25\tpass\tone\tTestSerial\n"
+	want += "10.25\tpass\tone\tTestSerial\n1\tunfinished\tone\tTestUnfinished\n"
 	if report != want {
 		t.Errorf("the slowest tests are\n%s\nwant\n%s", report, want)
 	}
@@ -465,6 +519,49 @@ func TestTheSlowestTestsAreCountedAsTheTableCountsThem(t *testing.T) {
 	r.write(filepath.Join(r.fake, "two", "events"), quick.String())
 	if report := slowest("two"); strings.Count(report, "\n") != 20 || !strings.HasPrefix(report, "0.5\tpass\ttwo\tTestTwo00\n") {
 		t.Errorf("the slowest tests are\n%s\nwant the 20 slowest", report)
+	}
+}
+
+// The report is only read, so one that can't be made, for any of the
+// shard's packages, says so and doesn't fail a shard whose tests passed.
+// Here TestBad's events were written without their times.
+func TestAReportThatCantBeMadeDoesntFailTheShard(t *testing.T) {
+	r := newShardRig(t, map[string][]string{"good": {"TestGood"}, "bad": {"TestBad"}})
+	r.write(filepath.Join(r.fake, "bad", "events"), `{"Time":"2026-12-07T00:00:00Z","Action":"run","Test":"TestBad"}`+"\n"+
+		`{"Action":"output","Test":"TestBad","Output":"ran bad TestBad\n"}`+"\n"+
+		`{"Action":"pass","Test":"TestBad","Elapsed":3}`+"\n")
+	for _, order := range [][]string{{"./good/", "./bad/"}, {"./bad/", "./good/"}} {
+		out, status := r.shard("1/1", append([]string{"--"}, order...)...)
+		if status != 0 {
+			t.Errorf("with the packages named %q, the shard exited %d, though its tests passed:\n%s", order, status, out)
+		}
+		for _, want := range []string{"ran good TestGood\n", "ran bad TestBad\n", "1\tpass\tgood\tTestGood\n", "The shard's slowest tests couldn't all be read.\n"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("with the packages named %q, the shard's log doesn't say %q:\n%s", order, want, out)
+			}
+		}
+	}
+}
+
+// A shard fails when any of its packages' tests fail, and its log still
+// ends with its slowest tests.
+func TestAShardFailsWhenItsTestsFail(t *testing.T) {
+	r := newShardRig(t, map[string][]string{"good": {"TestGood"}, "red": {"TestRed"}})
+	r.write(filepath.Join(r.fake, "red", "events"), `{"Time":"2026-12-07T00:00:00Z","Action":"run","Test":"TestRed"}`+"\n"+
+		`{"Time":"2026-12-07T00:00:00Z","Action":"output","Test":"TestRed","Output":"ran red TestRed\n"}`+"\n"+
+		`{"Time":"2026-12-07T00:00:02Z","Action":"output","Test":"TestRed","Output":"--- FAIL: TestRed (2.00s)\n"}`+"\n"+
+		`{"Time":"2026-12-07T00:00:02Z","Action":"fail","Test":"TestRed","Elapsed":2}`+"\n")
+	r.write(filepath.Join(r.fake, "red", "fails"), "")
+	for _, order := range [][]string{{"./red/", "./good/"}, {"./good/", "./red/"}} {
+		out, status := r.shard("1/1", append([]string{"--"}, order...)...)
+		if status == 0 {
+			t.Errorf("with the packages named %q, the shard passed, though TestRed failed:\n%s", order, out)
+		}
+		for _, want := range []string{"ran good TestGood\n", "ran red TestRed\n", "The shard's slowest tests, in seconds:\n2\tfail\tred\tTestRed\n1\tpass\tgood\tTestGood\n"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("with the packages named %q, the shard's log doesn't say %q:\n%s", order, want, out)
+			}
+		}
 	}
 }
 
@@ -513,7 +610,9 @@ func TestTheCostTableNamesTheShardedJobsTests(t *testing.T) {
 			t.Errorf("line %d names %s, which %s doesn't pass the shard script, as one of %q", i+1, f[1], f[0], sharded[f[0]])
 		case !regexp.MustCompile(`^(Test|Fuzz|Example)\w*$`).MatchString(f[2]):
 			t.Errorf("line %d names %q, which isn't a top-level test", i+1, f[2])
-		case err != nil || seconds <= 0:
+		// awk would read nan and inf as numbers, so seconds are written
+		// as plain decimals.
+		case !regexp.MustCompile(`^[0-9]+(\.[0-9]+)?$`).MatchString(f[3]) || err != nil || seconds <= 0:
 			t.Errorf("line %d gives %q seconds", i+1, f[3])
 		case seen[f[0]+" "+f[1]+" "+f[2]]:
 			t.Errorf("line %d gives %s %s %s's seconds again", i+1, f[0], f[1], f[2])
