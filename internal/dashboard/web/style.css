@@ -1140,6 +1140,11 @@ details.stalled > .need-repo + .need { margin-top: 8px; }
   .file .size { display: none; }
 }
 .alternative { min-width: 0; }
+.mistakes { margin: 16px 0; overflow-wrap: anywhere; }
+.mistakes summary { cursor: pointer; font-weight: 600; }
+.mistakes ol { padding-left: 24px; }
+.mistakes li { margin: 12px 0; }
+.mistakes li p { margin: 4px 0; white-space: pre-wrap; }
 .alternative > .opt { width: 100%; }
 .alternative .reader-evidence { margin: .75rem 0 1.5rem; }
 

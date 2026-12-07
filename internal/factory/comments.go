@@ -209,7 +209,7 @@ func mistakeComment(p *formalize.Proposal) string {
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString("\n**Listed mistakes:**\n\nCompare this transcription and each bug's modeled step and moment with the issue before ratifying. The check validates the record; a person checks its completeness and fidelity.\n\n")
+	b.WriteString("\n**Listed mistakes:**\n\nCompare this transcription and each bug's modeled step and moment with the issue before choosing or ratifying, and assess every omission reason. With caller issue text, the check requires every item in its marked mistakes lists and refuses entries absent from the issue and people's comments. A person still checks fidelity.\n\n")
 	b.WriteString("| Mistake in the issue's words | Bugs or reason for planting none |\n| :-- | :-- |\n")
 	for _, m := range p.Mistakes {
 		disposition := "No bug planted: " + tableLiteral(m.Reason)

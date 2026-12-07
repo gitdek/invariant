@@ -69,7 +69,7 @@ const previewHTML = `<!doctype html>
 <div class="chart">{{if .Posters}}<picture><source media="(prefers-reduced-motion: reduce)" srcset="{{.Posters.Still}}"><img class="poster" src="{{.Posters.Animated}}" alt="Checked state chart for alternative {{.Evidence.Fork}}/{{.Evidence.Option.ID}}"></picture>
 {{if .Presentation.SVG}}<p><a href="{{.Presentation.SVG}}">Open the complete evidence image, with the full report</a></p>{{end}}{{else if .Presentation.SVG}}<p><a href="{{.Presentation.SVG}}">Open standalone SVG at full size</a></p><img src="{{.Presentation.SVG}}" alt="Checked alternative and complete report for {{.Evidence.Fork}}/{{.Evidence.Option.ID}}">{{end}}</div>
 {{.BugPanels}}{{with .Evidence.Option.Preview}}{{if .Choices}}<section><h2>Previously authorized choices</h2><ul class="bounds">{{range $fork, $option := .Choices}}<li class="bound"><b>{{$fork}}</b> <span>= {{$option}}</span></li>{{end}}</ul></section>{{end}}
-{{with .Model}}<section><h2>Candidate rules</h2><p class="note">Not ratified: these are what this alternative would pin.</p>{{template "rules" $.View}}</section>
+{{with .Model}}{{template "mistakes" .Mistakes}}<section><h2>Candidate rules</h2><p class="note">Not ratified: these are what this alternative would pin.</p>{{template "rules" $.View}}</section>
 <section><h2>{{if or (eq $.Presentation.Status "chart") (eq $.Presentation.Status "too_large")}}Checked bounds{{else}}Candidate bounds (unvalidated){{end}}</h2>{{template "bounds" $.View}}</section>{{end}}{{end}}
 <p class="meta">Presentation: <code>{{.Presentation.Fingerprint}}</code><br>Format: {{.Presentation.Format}}</p>
 <p class="foot">These candidate rules have not been ratified. This bounded model explanation adds no proof or code assurance and starts no build.</p>

@@ -86,6 +86,9 @@ details{margin-top:12px;padding:12px 16px;border:1px solid var(--line);border-ra
 summary{cursor:pointer;color:var(--ink2);font-weight:600}
 pre{margin:12px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ink2);font:12px/1.5 var(--mono)}
 code{font-family:var(--mono);overflow-wrap:anywhere}
+.mistakes{padding-left:24px}
+.mistakes li{margin:16px 0;overflow-wrap:anywhere}
+.mistakes p{margin:4px 0;white-space:pre-wrap}
 .meta{margin-top:24px;color:var(--ink3);font:12px/1.7 var(--mono);overflow-wrap:anywhere}
 .meta code{color:var(--ink2)}
 .foot{margin-top:10px;color:var(--ink3);font-size:13px}
@@ -96,6 +99,7 @@ code{font-family:var(--mono);overflow-wrap:anywhere}
 // hero with links out, its rules and its bounds. Each page's template text
 // carries them, so its URL changes with them.
 const evidenceParts = `{{define "reader-details"}}<details data-reader-details><summary>Complete sources and checked evidence</summary>{{range .Notes}}<div class="note">{{.}}</div>{{end}}<pre>{{.Record}}</pre></details>{{end}}
+{{define "mistakes"}}{{if .}}<section><h2>Listed mistakes</h2><p class="note">Compare each bug's modeled step and moment with the issue and assess every reason for planting none.</p><ol class="mistakes">{{range .}}<li><p>{{.Says}}</p>{{if .Bugs}}<p>Bugs: {{range $i, $bug := .Bugs}}{{if $i}}, {{end}}<code>{{$bug}}</code>{{end}}</p>{{else}}<p>No bug planted: {{.Reason}}</p>{{end}}</li>{{end}}</ol></section>{{end}}{{end}}
 {{define "top"}}<header class="top"><a class="brand" href="{{.Back}}" aria-label="Invariant: {{.RepoShort}} on the dashboard"><svg viewBox="-30 -30 60 60" aria-hidden="true"><circle r="27" fill="#0E1116"/><path d="M19.78,-7.05A21,21 0 1 1 -3.78,-20.66" fill="none" stroke="#E6EDF3" stroke-width="5" stroke-linecap="round"/><circle cx="14.85" cy="-14.85" r="5" fill="#E6EDF3"/><circle r="8.8" fill="#38D9A9"/></svg>Invariant</a><span class="crumb">{{.RepoShort}} · {{.Kind}}</span><a class="back" href="{{.Back}}">Back to {{.RepoShort}} on the dashboard</a></header>{{end}}
 {{define "hero"}}<p class="eyebrow">{{.Eyebrow}}</p><h1>{{.Title}}</h1>{{if .Chips}}<ul class="chips">{{range .Chips}}<li class="chip {{.Tone}}">{{.Text}}</li>{{end}}</ul>{{end}}{{end}}
 {{define "links"}}{{if .Links}}<ul class="links" aria-label="On GitHub">{{range .Links}}<li>{{if .Href}}<a class="link" href="{{.Href}}">{{icon .Kind}}<span><b>{{.Label}}</b>{{if .Detail}}<small>{{.Detail}}</small>{{end}}</span></a>{{else}}<span class="link text">{{icon .Kind}}<span><b>{{.Label}}</b>{{if .Detail}}<small>{{.Detail}}</small>{{end}}</span></span>{{end}}</li>{{end}}</ul>{{end}}{{end}}

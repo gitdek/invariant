@@ -25,6 +25,11 @@ type CheckSession struct {
 }
 
 func NewCheckSession(c CheckContext) *CheckSession {
+	if c.Issue != nil {
+		issue := *c.Issue
+		issue.Thread = slices.Clone(issue.Thread)
+		c.Issue = &issue
+	}
 	c.Baseline = detachedSnapshot(c.Baseline)
 	if c.Baseline != nil {
 		c.Baseline.Chart, c.Baseline.Limitation = nil, nil
