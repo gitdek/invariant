@@ -136,3 +136,27 @@ func TestSavedDraft992PageShowsTheTLAACompactCommentLeavesToIt(t *testing.T) {
 		t.Errorf("an alternative's section lacks its statements in TLA+:\n%s", text)
 	}
 }
+
+// A question asked on an amending issue carries the project's target and
+// baseline, as every draft for it does, and changes nothing itself. Its page
+// shows each alternative's statements, never every ratified statement as
+// removed.
+func TestSavedDraft992QuestionOnAnAmendmentChangesNothing(t *testing.T) {
+	old := saved992Draft(t, saved992Before, "Small", "Gone")
+	asked := &formalize.Proposal{Draft: formalize.Draft{Name: "saved992", Forks: []formalize.Fork{{ID: "F1", Question: "Which bound?", Options: []formalize.Option{{ID: "a", Says: "Keep it."}}}}}}
+	if err := asked.Amend(&formalize.Current{Dir: "examples/saved992", ModuleText: old.ModuleText, Lock: project.Lock{Bounds: old.Bounds, Statements: old.Statements}, Manifest: project.Manifest{Name: "saved992"}}); err != nil {
+		t.Fatal(err)
+	}
+	if asked.Target == nil || asked.Target.Baseline == nil {
+		t.Fatal("the fixture isn't a question on an amending issue")
+	}
+	alternative := saved992Draft(t, saved992After, "Small", "Fresh")
+	q := Question{ID: "F1", Question: "Which bound?", Options: []Choice{{ID: "a", Says: "Keep it.", Preview: &formalize.Preview{Fork: "F1", Option: "a", Model: alternative}}}}
+	page := saved992Page(t, asked, []Question{q})
+	if strings.Contains(page, "<h2>What changes, in TLA+</h2>") || strings.Contains(page, "· removed") {
+		t.Errorf("a question's page shows an amendment's changes:\n%s", page)
+	}
+	if !strings.Contains(html.UnescapeString(page), "<h4>This alternative's statements in TLA+</h4>") {
+		t.Errorf("a question's page lacks its alternative's statements in TLA+:\n%s", page)
+	}
+}

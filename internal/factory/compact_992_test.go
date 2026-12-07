@@ -535,3 +535,75 @@ func TestCompact992RefusalSaysWhichLimit(t *testing.T) {
 		t.Error("each step doesn't leave out what it says")
 	}
 }
+
+// The line beside the link says each known-bug path is a row, and complete
+// in the record, whenever the comment shows a row: for a chart's paths, a
+// limitation's, or either side's of a comparison, drawn or limited. #975's
+// comparison had both sides limited and drew neither.
+func TestCompact992ReaderHasBugPathsOnEverySide(t *testing.T) {
+	paths := []statechart.BugPath{{BugCheck: statechart.BugCheck{Name: "Bad"}}}
+	drawn := &statechart.Result{}
+	drawn.Report.BugPaths = paths
+	limited := &statechart.Limitation{BugPaths: paths}
+	for name, r := range map[string]*formalize.Reader{
+		"chart":             {Chart: drawn},
+		"limitation":        {Limitation: limited},
+		"baseline drawn":    {Comparison: &statechart.Comparison{Baseline: statechart.ComparisonSnapshot{Chart: drawn}}},
+		"baseline limited":  {Comparison: &statechart.Comparison{Baseline: statechart.ComparisonSnapshot{Limitation: limited}}},
+		"candidate drawn":   {Comparison: &statechart.Comparison{Candidate: statechart.ComparisonSnapshot{Chart: drawn}}},
+		"candidate limited": {Comparison: &statechart.Comparison{Candidate: statechart.ComparisonSnapshot{Limitation: limited}}},
+	} {
+		if !readerHasBugPaths(r) {
+			t.Errorf("%s: a reader whose comment shows a known-bug row says it has none", name)
+		}
+	}
+	for name, r := range map[string]*formalize.Reader{
+		"no reader":  nil,
+		"no paths":   {Chart: &statechart.Result{}, Limitation: &statechart.Limitation{}},
+		"comparison": {Comparison: &statechart.Comparison{Baseline: statechart.ComparisonSnapshot{Chart: &statechart.Result{}}, Candidate: statechart.ComparisonSnapshot{Limitation: &statechart.Limitation{}}}},
+	} {
+		if readerHasBugPaths(r) {
+			t.Errorf("%s: a reader with no known-bug path says it has one", name)
+		}
+	}
+}
+
+// A warning that asks for old and new text to be compared points below only
+// to text the comment shows. Once the old TLA+ of what an amendment removes
+// is left to the record, an invariant's or a property's own before and after
+// are still below, unless it depends on a definition the amendment removes;
+// once all of it is, none is.
+func TestCompact992WarningsPointBelowOnlyToWhatIsThere(t *testing.T) {
+	p, _ := review911Amendment(t, func(*formalize.Proposal) {})
+	m := Marker{Kind: KindProposal, Proposal: p, ProposalRef: review911Reference}
+	statement := func(name, kind string) *project.Statement {
+		return &project.Statement{Name: name, Kind: kind, Says: name + " holds."}
+	}
+	changed := func(name, kind string, through ...string) formalize.Change {
+		return formalize.Change{Name: name, How: formalize.Changed, Old: statement(name, kind), New: statement(name, kind),
+			OldText: name + " == x < 1", NewText: name + " == x < 2", Through: through}
+	}
+	gone := formalize.Change{Name: "Gone", How: formalize.Removed, Old: statement("Gone", project.Invariant), OldText: "Gone == TRUE"}
+	helpers := []formalize.Definition{{Name: "Kept", OldText: "Kept == 1", NewText: "Kept == 2"}, {Name: "Dropped", OldText: "Dropped == 1"}}
+	for _, c := range []struct {
+		name   string
+		change formalize.Change
+		step   recordTLA
+		want   string
+	}{
+		{"invariant, removed out", changed("Own", project.Invariant), tlaRemovedOut, "**This changes the invariant `Own`.** A changed invariant can promise less than before, so compare its old and new text below."},
+		{"invariant through a changed definition, removed out", changed("Own", project.Invariant, "Kept"), tlaRemovedOut, "so compare its old and new text below."},
+		{"invariant through a removed definition, removed out", changed("Own", project.Invariant, "Dropped"), tlaRemovedOut, "so compare its old and new text in the complete record."},
+		{"invariant, all out", changed("Own", project.Invariant), tlaAllOut, "so compare its old and new text in the complete record."},
+		{"property, removed out", changed("Live", project.Property), tlaRemovedOut, "**This changes the property `Live`.** A changed property can promise less than before, so compare its old and new text below."},
+		{"property through a removed definition, removed out", changed("Live", project.Property, "Dropped"), tlaRemovedOut, "so compare its old and new text in the complete record."},
+		{"property, all out", changed("Live", project.Property), tlaAllOut, "so compare its old and new text in the complete record."},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ch := &formalize.Changes{Statements: []formalize.Change{c.change, gone}, Definitions: helpers}
+			if body := reader603Visible(composeAmendment(p, nil, ch, m, review911Evidence, c.step, nil)); !strings.Contains(body, c.want) {
+				t.Errorf("the warning doesn't say %q:\n%s", c.want, body)
+			}
+		})
+	}
+}

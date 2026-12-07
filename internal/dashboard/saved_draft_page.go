@@ -47,9 +47,11 @@ type recordTLA struct {
 // amendmentTLA is each statement an amendment adds, changes or removes, and
 // each definition under them that it adds, changes or removes. A statement
 // whose own text stays is still here: a warning can send its reader to
-// compare it.
+// compare it. A question asked on an amending issue carries the project's
+// target and baseline too, as every draft for it does, but it changes
+// nothing itself: its page shows each alternative's statements instead.
 func amendmentTLA(p *formalize.Proposal) []recordTLA {
-	if p == nil || p.Target == nil || p.Target.Baseline == nil {
+	if p == nil || p.Target == nil || p.Target.Baseline == nil || !p.Ratifiable() {
 		return nil
 	}
 	ch := formalize.Diff(p.Target.Baseline, p)

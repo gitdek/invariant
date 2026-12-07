@@ -1,6 +1,7 @@
 package statechart_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -74,7 +75,14 @@ func TestCompactComparisonRows992(t *testing.T) {
 	if drawn.Unavailable != nil {
 		t.Fatalf("fixture is not a drawable comparison: %+v", drawn.Unavailable)
 	}
-	const row = "| Bad | Safe | Safe | yes | 3 states, TLC's shortest safety counterexample |\n"
+	// Each side's path has its own name here, so a row under the other side's
+	// heading shows.
+	candidateChart := *drawn.Candidate.Chart
+	candidateChart.Report.BugPaths = slices.Clone(candidateChart.Report.BugPaths)
+	candidateChart.Report.BugPaths[0].Name = "BadCandidate"
+	drawn.Candidate.Chart = &candidateChart
+	const baselineRow = "| Bad | Safe | Safe | yes | 3 states, TLC's shortest safety counterexample |\n"
+	const candidateRow = "| BadCandidate | Safe | Safe | yes | 3 states, TLC's shortest safety counterexample |\n"
 	limit := func(s statechart.ComparisonSnapshot) statechart.ComparisonSnapshot {
 		checked := true
 		s.Limitation = &statechart.Limitation{Code: "too_large", Actual: 200001, Limit: 100000, Kind: "concrete_states", ConcreteStates: 200001, ViewChecked: &checked,
@@ -86,41 +94,44 @@ func TestCompactComparisonRows992(t *testing.T) {
 	cases := []struct {
 		name string
 		edit func(c *statechart.Comparison)
-		// sections are the headings each side's row follows, in order.
-		sections []string
+		// sections are the headings each side's row follows, in order, each
+		// with that side's own row.
+		sections [][2]string
 	}{
-		{"both drawn", func(*statechart.Comparison) {}, []string{"Complete candidate chart:", "Baseline known-bug counterexamples:"}},
-		{"unavailable, both drawn", func(c *statechart.Comparison) { c.Unavailable = unavailable }, []string{"Complete candidate chart:", "Complete baseline chart:"}},
+		{"both drawn", func(*statechart.Comparison) {}, [][2]string{{"Complete candidate chart:", candidateRow}, {"Baseline known-bug counterexamples:", baselineRow}}},
+		{"unavailable, both drawn", func(c *statechart.Comparison) { c.Unavailable = unavailable }, [][2]string{{"Complete candidate chart:", candidateRow}, {"Complete baseline chart:", baselineRow}}},
 		{"both limited", func(c *statechart.Comparison) {
 			c.Unavailable, c.Baseline, c.Candidate = unavailable, limit(c.Baseline), limit(c.Candidate)
-		}, []string{"Baseline known-bug counterexamples:", "Candidate known-bug counterexamples:"}},
+		}, [][2]string{{"Baseline known-bug counterexamples:", baselineRow}, {"Candidate known-bug counterexamples:", candidateRow}}},
 		{"baseline limited", func(c *statechart.Comparison) {
 			c.Unavailable, c.Baseline = unavailable, limit(c.Baseline)
-		}, []string{"Baseline known-bug counterexamples:", "Complete candidate chart:"}},
+		}, [][2]string{{"Baseline known-bug counterexamples:", baselineRow}, {"Complete candidate chart:", candidateRow}}},
 		{"candidate limited", func(c *statechart.Comparison) {
 			c.Unavailable, c.Candidate = unavailable, limit(c.Candidate)
-		}, []string{"Candidate known-bug counterexamples:", "Complete baseline chart:"}},
+		}, [][2]string{{"Candidate known-bug counterexamples:", candidateRow}, {"Complete baseline chart:", baselineRow}}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			c := *drawn
 			tc.edit(&c)
 			compact := c.CompactMarkdown()
-			if strings.Count(compact, row) != 2 || strings.Count(compact, "| Known bug |") != 2 || strings.Contains(compact, "flowchart TD") || strings.Contains(compact, "Check configuration") {
+			if strings.Count(compact, baselineRow) != 1 || strings.Count(compact, candidateRow) != 1 || strings.Count(compact, "| Known bug |") != 2 || strings.Contains(compact, "flowchart TD") || strings.Contains(compact, "Check configuration") {
 				t.Fatalf("a compact comparison doesn't give each side's path one row:\n%s", compact)
 			}
 			at := 0
-			for _, heading := range tc.sections {
+			for _, section := range tc.sections {
+				heading, row := section[0], section[1]
 				i := strings.Index(compact[at:], heading)
 				if i < 0 {
 					t.Fatalf("no %q after byte %d:\n%s", heading, at, compact)
 				}
 				at += i
-				j := strings.Index(compact[at:], row)
-				if j < 0 {
-					t.Fatalf("no row follows %q:\n%s", heading, compact)
+				// The first row after a side's heading is that side's own.
+				j := strings.Index(compact[at:], "\n| Bad")
+				if j < 0 || !strings.HasPrefix(compact[at+j+1:], row) {
+					t.Fatalf("%q isn't followed by its own side's row:\n%s", heading, compact)
 				}
-				at += j + len(row)
+				at += j + 1 + len(row)
 			}
 			// The complete comparison keeps both sides' paths whole.
 			if full := c.Markdown(); strings.Count(full, "flowchart TD") != 2 || strings.Contains(full, "| Known bug |") {
