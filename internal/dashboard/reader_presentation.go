@@ -18,7 +18,11 @@ func readerBugPanels(paths []statechart.BugPath) template.HTML {
 		return ""
 	}
 	svg, err := statechart.BugPathsSVG(paths)
-	if err != nil || len(svg) > statechart.MaxEvidenceBytes {
+	return bugPanelSection(svg, err)
+}
+
+func bugPanelSection(svg string, err error) template.HTML {
+	if err != nil || svg == "" || len(svg) > statechart.MaxEvidenceBytes {
 		return ""
 	}
 	return template.HTML(`<section><h2>Checked known-bug paths</h2><div style="overflow:auto">` + svg + `</div></section>`)
@@ -29,18 +33,14 @@ func proposalBugPanels(p *formalize.Proposal) template.HTML {
 		return ""
 	}
 	r := p.Reader
+	if r.Comparison != nil {
+		// Each side's paths sit under its own name: the baseline's are the
+		// captured model's, never part of the candidate a person ratifies.
+		return bugPanelSection(r.Comparison.BugPathsSVG())
+	}
 	paths := r.Chart.BugPaths()
 	if r.Limitation != nil {
 		paths = r.Limitation.BugPaths
-	}
-	if r.Comparison != nil {
-		paths = nil
-		for _, s := range []statechart.ComparisonSnapshot{r.Comparison.Candidate, r.Comparison.Baseline} {
-			paths = append(paths, s.Chart.BugPaths()...)
-			if s.Limitation != nil {
-				paths = append(paths, s.Limitation.BugPaths...)
-			}
-		}
 	}
 	return readerBugPanels(paths)
 }

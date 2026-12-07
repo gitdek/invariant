@@ -563,17 +563,27 @@ func (c *Comparison) Markdown() string {
 	if c.Candidate.Chart != nil {
 		b.WriteString("Complete candidate chart:\n\n" + c.Candidate.Chart.Markdown())
 	} else if c.Candidate.Limitation != nil {
-		b.WriteString(BugPathsMarkdown(c.Candidate.Limitation.BugPaths))
+		b.WriteString(comparisonPathsMarkdown("Candidate", c.Candidate.Limitation.BugPaths))
 	}
 	if c.Baseline.Chart != nil {
-		b.WriteString(BugPathsMarkdown(c.Baseline.Chart.Report.BugPaths))
+		b.WriteString(comparisonPathsMarkdown("Baseline", c.Baseline.Chart.Report.BugPaths))
 	} else if c.Baseline.Limitation != nil {
-		b.WriteString(BugPathsMarkdown(c.Baseline.Limitation.BugPaths))
+		b.WriteString(comparisonPathsMarkdown("Baseline", c.Baseline.Limitation.BugPaths))
 	}
 	if c.Unavailable == nil {
 		b.WriteString(c.changeMermaid())
 	}
 	return b.String()
+}
+
+// comparisonPathsMarkdown names the side whose retained counterexamples
+// follow, so a baseline path never reads as part of the candidate chart.
+// A side without paths keeps its historical bytes.
+func comparisonPathsMarkdown(side string, paths []BugPath) string {
+	if len(paths) == 0 {
+		return ""
+	}
+	return side + " known-bug counterexamples:\n\n" + BugPathsMarkdown(paths)
 }
 
 // CompactMarkdown retains the captured baseline, both checking scopes and
@@ -602,7 +612,7 @@ func (c *Comparison) CompactMarkdown() string {
 	}
 	if c.Unavailable == nil {
 		if c.Baseline.Chart != nil {
-			b.WriteString(BugPathsMarkdown(c.Baseline.Chart.Report.BugPaths))
+			b.WriteString(comparisonPathsMarkdown("Baseline", c.Baseline.Chart.Report.BugPaths))
 		}
 		d := c.Visible
 		fmt.Fprintf(&b, "\nVisible changes: states added %d, removed %d, changed %d; arrows added %d, removed %d, changed %d.\n\n",
