@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -47,6 +48,13 @@ func runRef(issue int, step string) string {
 	return fmt.Sprintf("%s%d/%s", runsRef, issue, step)
 }
 
+// A RunRecord is what one step's record says, as Run reads it: its state,
+// and the commit its ref points at.
+type RunRecord struct {
+	State  RunState
+	Commit string
+}
+
 // Run reads a step's record: its state, and the commit its ref points at.
 func (c Clone) Run(ctx context.Context, issue int, step string) (RunState, string, error) {
 	defer c.lock()()
@@ -60,14 +68,52 @@ func (c Clone) readRun(ctx context.Context, issue int, step string) (RunState, s
 	if err != nil || sha == "" {
 		return RunNone, "", err
 	}
-	msg, err := c.git(ctx, "log", "-1", "--format=%B", sha)
+	state, err := c.runState(ctx, sha)
 	if err != nil {
 		return RunNone, "", err
 	}
-	if strings.HasPrefix(msg, recordedMark) {
-		return RunRecorded, sha, nil
+	return state, sha, nil
+}
+
+// Runs reads the records of several of an issue's steps, as Run reads one,
+// with one lookup on the origin for all of them (#892). Every step asked
+// about is in the map, with RunNone when it has no record.
+func (c Clone) Runs(ctx context.Context, issue int, steps []string) (map[string]RunRecord, error) {
+	defer c.lock()()
+	refs := make([]string, len(steps))
+	for i, step := range steps {
+		refs[i] = runRef(issue, step)
 	}
-	return RunDone, sha, nil
+	heads, err := c.remoteRefs(ctx, refs)
+	if err != nil {
+		return nil, err
+	}
+	records := make(map[string]RunRecord, len(steps))
+	for i, step := range steps {
+		sha := heads[refs[i]]
+		if sha == "" {
+			records[step] = RunRecord{State: RunNone}
+			continue
+		}
+		state, err := c.runState(ctx, sha)
+		if err != nil {
+			return nil, fmt.Errorf("the run record of %s: %w", step, err)
+		}
+		records[step] = RunRecord{State: state, Commit: sha}
+	}
+	return records, nil
+}
+
+// runState is what the commit a run's ref points at says of the run.
+func (c Clone) runState(ctx context.Context, sha string) (RunState, error) {
+	msg, err := c.git(ctx, "log", "-1", "--format=%B", sha)
+	if err != nil {
+		return RunNone, err
+	}
+	if strings.HasPrefix(msg, recordedMark) {
+		return RunRecorded, nil
+	}
+	return RunDone, nil
 }
 
 // Recorded is what a step's record says it's for, while it's recorded with
@@ -260,25 +306,45 @@ func (c Clone) emptyCommit(ctx context.Context, message string) (string, error) 
 // remoteRef is where ref points on the origin, fetched so its commit can be
 // read here, or "" when it doesn't exist.
 func (c Clone) remoteRef(ctx context.Context, ref string) (string, error) {
+	heads, err := c.remoteRefs(ctx, []string{ref})
+	return heads[ref], err
+}
+
+// remoteRefs is remoteRef for several refs, with one lookup on the origin
+// for all of them. A ref that doesn't exist isn't in the map.
+func (c Clone) remoteRefs(ctx context.Context, refs []string) (map[string]string, error) {
+	if len(refs) == 0 {
+		return map[string]string{}, nil // git would list every ref
+	}
 	env, err := c.auth(ctx)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	out, err := runEnv(ctx, c.Dir, env, "git", "ls-remote", "origin", ref)
+	out, err := runEnv(ctx, c.Dir, env, "git", append([]string{"ls-remote", "origin"}, refs...)...)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	fields := strings.Fields(out)
-	if len(fields) == 0 {
-		return "", nil
-	}
-	sha := fields[0]
-	if _, err := c.git(ctx, "cat-file", "-e", sha+"^{commit}"); err != nil {
-		if _, err := runEnv(ctx, c.Dir, env, "git", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", "+"+ref+":"+ref); err != nil {
-			return "", err
+	// git matches each name it's given against the end of every ref's
+	// name, so only a line that names one of refs whole is one of them.
+	heads := map[string]string{}
+	for _, line := range strings.Split(out, "\n") {
+		sha, ref, ok := strings.Cut(strings.TrimSpace(line), "\t")
+		if ok && slices.Contains(refs, ref) {
+			heads[ref] = sha
 		}
 	}
-	return sha, nil
+	for _, ref := range refs {
+		sha, ok := heads[ref]
+		if !ok {
+			continue
+		}
+		if _, err := c.git(ctx, "cat-file", "-e", sha+"^{commit}"); err != nil {
+			if _, err := runEnv(ctx, c.Dir, env, "git", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", "+"+ref+":"+ref); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return heads, nil
 }
 
 // pushRef moves ref from old, or creates it when old is empty, to commit.

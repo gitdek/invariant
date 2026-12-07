@@ -525,6 +525,26 @@ func stuckComment(problem string, m Marker, closing ...string) string {
 		quote(problem, strings.Count(problem, "\n")+1), m, strings.Join(closing, ""), "\n\nSay what you'd like in a comment, then comment `/invariant revise` to try again.")
 }
 
+// movedComment says a draft was refused because base, the base branch,
+// moved after the plan it keeps captured the repository's authority, and
+// quotes what changed (#989). A revision keeps that authority, so the post
+// doesn't suggest one. It names the command that drafts afresh on the base
+// as it is now: a writer's /invariant solve, on an ordinary plumbing issue
+// and on a step of a ratified plan of issues alike. Solve drafts with no
+// earlier proposal, so nativeAuthority keeps nothing, and a step still
+// drafts one change (#560). /invariant plan drafts a step afresh too, but on
+// any other issue it asks for a plan of issues, and the issue stays a PRD
+// (#112). A PRD's own issue drafts no plumbing plan, so it never gets here.
+// /act hands an issue with a Kind: line over with solve as well (D-0468).
+// D-0548 records the choice.
+func movedComment(problem, base string, m Marker) string {
+	return post("I couldn't draft this", fmt.Sprintf("`%s` changed after this issue's plan captured it, so I couldn't draft the plan again. What changed:\n\n", base)+
+		quote(problem, strings.Count(problem, "\n")+1), m,
+		fmt.Sprintf("\n\nA revision keeps the authority the plan captured, so it would be refused the same way. "+
+			"To draft this issue afresh on `%s` as it is now, say what you'd like in a comment, then comment `/invariant solve`. "+
+			"A fresh draft reads the issue and its comments, but not the earlier plan or its answers.", base))
+}
+
 // providerStuckComment says a draft stopped because its agent's provider
 // stayed unavailable while it tried again (#261), quoting the last error.
 // what is what the draft was: statements, a plan or a plan of issues. The

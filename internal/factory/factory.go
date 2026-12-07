@@ -113,6 +113,10 @@ type Repo interface {
 	PushLease(ctx context.Context, old string, rec LeaseRecord) (string, error)
 	// Runs and merges are recorded before they happen (D-0069).
 	Run(ctx context.Context, issue int, step string) (RunState, string, error)
+	// Runs reads the records of several of an issue's steps, as Run reads
+	// one, with one lookup for all of them (#892). Every step asked about
+	// is in the map, with RunNone when it has no record.
+	Runs(ctx context.Context, issue int, steps []string) (map[string]RunRecord, error)
 	Record(ctx context.Context, issue int, step, what string) error
 	Recorded(ctx context.Context, issue int, step string) (string, error)
 	Finish(ctx context.Context, issue int, step, result string) error
@@ -207,6 +211,9 @@ type Factory struct {
 	running    running
 	admission  admission
 	lease      lease
+	// checked is the saved records whose checks passed, which a record is
+	// read against instead of being checked again (#892).
+	checked checkedDrafts
 }
 
 // Labels show where each issue is. The factory keeps exactly one status
@@ -795,14 +802,8 @@ func (f *Factory) read(ctx context.Context, issue github.Issue) (Thread, error) 
 	if err != nil {
 		return t, err
 	}
-	for _, c := range comments {
-		p, ok, err := f.draftPost(ctx, issue.Number, c)
-		if err != nil {
-			return t, err
-		}
-		if ok {
-			t.Posts = append(t.Posts, p)
-		}
+	if t.Posts, err = f.draftPosts(ctx, issue.Number, comments); err != nil {
+		return t, err
 	}
 	// A writer's issue that opens with /invariant plan is a PRD, as one a
 	// writer commented it on is (#201). Its command stays in the thread,
@@ -1268,9 +1269,14 @@ func (f *Factory) formalize(ctx context.Context, t Thread, cause Command, answer
 	}
 	// base is the project's lock on the base branch, which a draft amends.
 	var base string
-	stuck := func(problem string) error {
+	// stuckWith posts what comment says about a draft that couldn't be
+	// made, keeping the draft before it.
+	stuckWith := func(comment func(Marker) string) error {
 		m := retainedDraft(t, Marker{Kind: KindStuck, ReplyTo: replyTo, Answers: answers, Proposal: previous})
-		return f.drafted(ctx, t, cause, base, m, stuckComment(problem, m), LabelHumanReview)
+		return f.drafted(ctx, t, cause, base, m, comment(m), LabelHumanReview)
+	}
+	stuck := func(problem string) error {
+		return stuckWith(func(m Marker) string { return stuckComment(problem, m) })
 	}
 	f.doing(n, "formalizing")
 	req := f.request(t, answers, previous)
@@ -1322,6 +1328,13 @@ func (f *Factory) formalize(ctx context.Context, t Thread, cause Command, answer
 		if err != nil {
 			var authority repositoryAuthority
 			if errors.As(err, &authority) {
+				// A revision keeps the authority its plan captured, so once
+				// the base has moved from it, every revision is refused. The
+				// post names the command that drafts afresh instead (#989).
+				var moved baseMoved
+				if errors.As(err, &moved) {
+					return stuckWith(func(m Marker) string { return movedComment(err.Error(), f.Base, m) })
+				}
 				return stuck(err.Error())
 			}
 			return err

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/gitdek/invariant/internal/formalize"
 	"github.com/gitdek/invariant/internal/github"
@@ -108,46 +109,67 @@ func (m Marker) MarshalJSON() ([]byte, error) {
 func (m Marker) ResolveDraft(ctx context.Context, repository string, issue int,
 	run func(context.Context, int, string) (RunState, string, error),
 	show func(context.Context, string, string) ([]byte, error)) (Marker, *formalize.Result, error) {
+	return m.resolveDraft(ctx, repository, issue, run, show, nil)
+}
+
+// reference is the saved record a marker names, held to every rule a
+// reference meets before anything is read.
+func (m Marker) reference(repository string, issue int) (DraftReference, error) {
+	var ref DraftReference
+	if m.referenceProblem != "" {
+		return ref, fmt.Errorf("malformed marker: %s", m.referenceProblem)
+	}
+	switch m.Kind {
+	case KindForks, KindProposal, KindStuck, KindUnsupported, KindRatified, KindPR, KindFailed, KindMerged, KindClosed, KindNote:
+	default:
+		return ref, fmt.Errorf("unknown marker state %q", m.Kind)
+	}
+	fields, err := draftObject(m.ProposalRef)
+	if err != nil {
+		return ref, err
+	}
+	for _, field := range []string{"version", "repository", "issue", "step", "commit", "sha256", "proposal_hash"} {
+		if fields[field] == nil || bytes.Equal(fields[field], []byte("null")) {
+			return ref, fmt.Errorf("missing reference field %s", field)
+		}
+	}
+	d := json.NewDecoder(bytes.NewReader(m.ProposalRef))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&ref); err != nil {
+		return ref, err
+	}
+	if ref.Version != 1 || repository == "" || ref.Repository != repository || issue <= 0 || ref.Issue != issue ||
+		!draftCommitRE.MatchString(ref.Commit) || !draftDigestRE.MatchString(ref.SHA256) ||
+		(ref.ProposalHash != "" && !draftDigestRE.MatchString(ref.ProposalHash)) {
+		return ref, fmt.Errorf("unsupported or mismatched repository, issue, version, commit or digest")
+	}
+	if ref.Step != "draft-issue" {
+		id := strings.TrimPrefix(ref.Step, "draft-")
+		n, err := strconv.ParseInt(id, 10, 64)
+		if err != nil || n <= 0 || ref.Step != "draft-"+strconv.FormatInt(n, 10) {
+			return ref, fmt.Errorf("invalid draft step %q", ref.Step)
+		}
+	}
+	return ref, nil
+}
+
+// resolveDraft is ResolveDraft, given the records whose checks passed
+// before. It still looks the record's run up, reads the record whole and
+// holds the marker to it each time. Only the checks of the record itself,
+// its bytes and the evidence beside them, aren't made again for a record
+// that passed them at the same commit with the same digest (#892).
+func (m Marker) resolveDraft(ctx context.Context, repository string, issue int,
+	run func(context.Context, int, string) (RunState, string, error),
+	show func(context.Context, string, string) ([]byte, error), checked *checkedDrafts) (Marker, *formalize.Result, error) {
 	if m.ProposalRef == nil {
 		return m, nil, nil
 	}
 	fail := func(err error) (Marker, *formalize.Result, error) {
 		return Marker{}, nil, fmt.Errorf("draft reference for %s#%d: %w; retry after restoring the saved record", repository, issue, err)
 	}
-	if m.referenceProblem != "" {
-		return fail(fmt.Errorf("malformed marker: %s", m.referenceProblem))
-	}
-	switch m.Kind {
-	case KindForks, KindProposal, KindStuck, KindUnsupported, KindRatified, KindPR, KindFailed, KindMerged, KindClosed, KindNote:
-	default:
-		return fail(fmt.Errorf("unknown marker state %q", m.Kind))
-	}
-	var ref DraftReference
-	fields, err := draftObject(m.ProposalRef)
+	ref, err := m.reference(repository, issue)
 	if err != nil {
 		return fail(err)
-	}
-	for _, field := range []string{"version", "repository", "issue", "step", "commit", "sha256", "proposal_hash"} {
-		if fields[field] == nil || bytes.Equal(fields[field], []byte("null")) {
-			return fail(fmt.Errorf("missing reference field %s", field))
-		}
-	}
-	d := json.NewDecoder(bytes.NewReader(m.ProposalRef))
-	d.DisallowUnknownFields()
-	if err := d.Decode(&ref); err != nil {
-		return fail(err)
-	}
-	if ref.Version != 1 || repository == "" || ref.Repository != repository || issue <= 0 || ref.Issue != issue ||
-		!draftCommitRE.MatchString(ref.Commit) || !draftDigestRE.MatchString(ref.SHA256) ||
-		(ref.ProposalHash != "" && !draftDigestRE.MatchString(ref.ProposalHash)) {
-		return fail(fmt.Errorf("unsupported or mismatched repository, issue, version, commit or digest"))
-	}
-	if ref.Step != "draft-issue" {
-		id := strings.TrimPrefix(ref.Step, "draft-")
-		n, err := strconv.ParseInt(id, 10, 64)
-		if err != nil || n <= 0 || ref.Step != "draft-"+strconv.FormatInt(n, 10) {
-			return fail(fmt.Errorf("invalid draft step %q", ref.Step))
-		}
 	}
 	if run == nil || show == nil {
 		return fail(fmt.Errorf("saved-run reader is unavailable"))
@@ -169,8 +191,11 @@ func (m Marker) ResolveDraft(ctx context.Context, repository string, issue int,
 	if draftDigest(b) != ref.SHA256 {
 		return fail(fmt.Errorf("result.json digest disagrees"))
 	}
-	if _, err := draftObject(b); err != nil {
-		return fail(err)
+	passed := checked.passed(ref.Commit, ref.SHA256)
+	if !passed {
+		if _, err := draftObject(b); err != nil {
+			return fail(err)
+		}
 	}
 	var result formalize.Result
 	if err := json.Unmarshal(b, &result); err != nil {
@@ -179,8 +204,11 @@ func (m Marker) ResolveDraft(ctx context.Context, repository string, issue int,
 	if err := result.ResolveEvidence(func(name string) ([]byte, error) { return show(ctx, ref.Commit, name) }); err != nil {
 		return fail(err)
 	}
-	if err := validateDraftResult(&result); err != nil {
-		return fail(err)
+	if !passed {
+		if err := checked.check(&result); err != nil {
+			return fail(err)
+		}
+		checked.pass(ref.Commit, ref.SHA256)
 	}
 	p := result.Proposal
 	if ref.ProposalHash != p.Hash || (m.Hash != "" && m.Hash != p.Hash) {
@@ -465,21 +493,128 @@ func (f *Factory) markPost(c github.Comment) (Post, bool, error) {
 	return Post{Comment: c, Marker: m}, true, nil
 }
 
-// draftPost is markPost with a saved record's proposal read back and
-// checked, for a reader that acts on the proposal.
-func (f *Factory) draftPost(ctx context.Context, issue int, c github.Comment) (Post, bool, error) {
-	post, ok, err := f.markPost(c)
-	if err != nil || !ok || post.Marker.ProposalRef == nil {
-		return post, ok, err
+// draftPosts is markPost for each of an issue's comments, with the
+// proposal of each saved record a post names read back and checked, for a
+// reader that acts on the proposal. The first comment that fails ends the
+// reading, and the posts before it are returned with its error.
+//
+// The runs of every record the posts name are looked up together, the
+// first time one is needed: one lookup each time an issue's posts are
+// read, however many records they name (#892). Each time, every record is
+// looked up and read again, so one that's gone or unavailable is refused
+// when it's read, right after it was read whole, as #790's plan has every
+// reader do. Only a record whose checks passed before, at the same commit
+// and with the same digest, isn't checked again.
+func (f *Factory) draftPosts(ctx context.Context, issue int, comments []github.Comment) ([]Post, error) {
+	var posts []Post
+	var unread error
+	for _, c := range comments {
+		post, ok, err := f.markPost(c)
+		if err != nil {
+			unread = err
+			break
+		}
+		if ok {
+			posts = append(posts, post)
+		}
 	}
-	if f.Repo == nil {
-		return Post{}, false, fmt.Errorf("draft reference reader is unavailable")
+	// A step is looked up only as a reference that meets every rule names
+	// it, so nothing else a comment says reaches the lookup.
+	var steps []string
+	for _, p := range posts {
+		if p.Marker.ProposalRef == nil {
+			continue
+		}
+		if ref, err := p.Marker.reference(f.Repository, issue); err == nil && !slices.Contains(steps, ref.Step) {
+			steps = append(steps, ref.Step)
+		}
 	}
-	m, _, err := post.Marker.ResolveDraft(ctx, f.Repository, issue, f.Repo.Run, f.Repo.Show)
-	if err != nil {
-		return Post{}, false, fmt.Errorf("comment %d: %w", c.ID, err)
+	var runs map[string]RunRecord
+	var lookup error
+	looked := false
+	run := func(ctx context.Context, _ int, step string) (RunState, string, error) {
+		if !looked {
+			looked = true
+			runs, lookup = f.Repo.Runs(ctx, issue, steps)
+		}
+		r := runs[step]
+		return r.State, r.Commit, lookup
 	}
-	return Post{Comment: c, Marker: m}, true, nil
+	for i, p := range posts {
+		if p.Marker.ProposalRef == nil {
+			continue
+		}
+		if f.Repo == nil {
+			return posts[:i], fmt.Errorf("draft reference reader is unavailable")
+		}
+		m, _, err := p.Marker.resolveDraft(ctx, f.Repository, issue, run, f.Repo.Show, &f.checked)
+		if err != nil {
+			return posts[:i], fmt.Errorf("comment %d: %w", p.Comment.ID, err)
+		}
+		posts[i].Marker = m
+	}
+	return posts, unread
+}
+
+// checkedDrafts is the saved records whose checks passed, each known by
+// the commit it was read at and the digest of its result.json there. The
+// two name the record's bytes and the evidence the checks read beside it,
+// so a record that passed passes again. A record is found here only after
+// its run is looked up at that commit and it's read whole again, as each
+// reader does (#892). Steps share it, so a lock guards it, which isn't
+// held while a record is checked.
+type checkedDrafts struct {
+	mu     sync.Mutex
+	passes map[checkedDraft]bool
+	checks int // records checked in full, which a test counts
+}
+
+type checkedDraft struct{ commit, digest string }
+
+// maxCheckedDrafts bounds the records a watcher keeps. One it lets go is
+// checked again the next time it's read.
+const maxCheckedDrafts = 1024
+
+func (c *checkedDrafts) passed(commit, digest string) bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.passes[checkedDraft{commit, digest}]
+}
+
+// check checks a record's whole result, as every reader of a record it
+// hasn't checked does.
+func (c *checkedDrafts) check(r *formalize.Result) error {
+	if c != nil {
+		c.mu.Lock()
+		c.checks++
+		c.mu.Unlock()
+	}
+	return validateDraftResult(r)
+}
+
+func (c *checkedDrafts) pass(commit, digest string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	key := checkedDraft{commit, digest}
+	if c.passes[key] {
+		return // two steps checked it at once
+	}
+	if c.passes == nil {
+		c.passes = map[checkedDraft]bool{}
+	}
+	for k := range c.passes {
+		if len(c.passes) < maxCheckedDrafts {
+			break
+		}
+		delete(c.passes, k)
+	}
+	c.passes[key] = true
 }
 
 // retainedDraft keeps a previous reference only when this post carries that

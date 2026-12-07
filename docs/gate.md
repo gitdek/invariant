@@ -143,6 +143,18 @@ Compact indexes still grow with states, transitions, attempts and sampled observ
 
 All workload containers launched through Docker `run` or `create`, including TLC, Gobra, Nagini and TLAPS, default to **4 CPUs per container** under [#622's ratified plan](../.invariant/plans/issue-622.json), or to the machine's own count when it has fewer than four, so the gate runs on a two-CPU runner ([#920](https://github.com/gitdek/invariant/issues/920)). The host setting `INVARIANT_CONTAINER_CPUS` accepts finite decimal counts of at least `0.01`; unset or empty selects that default. Invalid values fail before workload launch or its image acquisition with a named configuration error, while cleanup remains available. Explicit CPU limits are preserved: the Python application executor still has exactly **1 CPU**, 512 MiB and 128 processes. Memory, process, heap, isolation, concurrency, cleanup and deadline rules stay in force.
 
+### Options written in a file Gobra reads
+
+The pinned Gobra reads command-line options from the files it proves, as well as from the gate. It adds every `##(…)` on one line of a file it's given to its options, wherever it is: in code, in an ordinary `//` or `/* */` comment, or in a Go string. Some options switch its checks off. With `##(--disablePureFunctsTerminationRequirement)` in a comment, a pure function that never ends can ensure `false`, a function that calls it proves `assert false`, and Gobra, run as the gate runs it, finds 0 errors. With `##(--noVerify)`, Gobra skips verification and exits 0 without its summary line, which fails only because the gate requires that line.
+
+So before Gobra runs, `gobra.Run`, the only place Invariant starts Gobra, reads the bytes of every file it would give Gobra: the files marked `// +gobra`, or every non-test file when none is. It refuses each line that holds `##(` anywhere, in code, a line or block comment, a string or a raw string, as `p.go:2: refused before Gobra runs: ##( passes options to Gobra, which can switch its checks off, so the gate refuses it anywhere in a file Gobra reads`. `## (`, with a space, is no option, and isn't refused, and a file Gobra isn't given isn't read. A refusal fails the code check, and the gate keeps the rest of its evidence. Gobra proves a package whole, so it never runs on a refused one: no container starts, and the receipt names every function as one Gobra never saw ([#974](https://github.com/gitdek/invariant/issues/974), [D-0550](../decisions/journal/D-0550.jsonl)).
+
+The integration test gives the pinned Gobra a file with that option in a comment, with the arguments `gobra.Run` gives it, and requires 0 errors, then requires the gate's Go verifier to refuse the same file. A pin that stops reading the options, or reads them another way, fails there, so someone looks for what it reads now. With Docker and the pinned image available, run:
+
+```sh
+go test -tags integration ./internal/verify -run '^Test974GobraOptionsWrittenInAFileAreRefused$' -count=1 -timeout 5m
+```
+
 ### Gobra proof progress
 
 Gobra has two limits under [#946's ratified plan](../.invariant/plans/issue-946.json). The container retains D-0144's **20-minute backstop**. Inside it, `--packageTimeout 1170s` gives Gobra **19 minutes 30 seconds** to finish the package and report. This deliberately loses thirty seconds of possible proof time without increasing the maximum wait. Startup and report writing also consume the outer budget; a report is not guaranteed. A member timeout at exit 1 and a package timeout at exit 0 are both gate errors, as is the container backstop. They produce no failed-Code receipt.
