@@ -24,6 +24,7 @@ func TestGoLargerFindsTheExplorerAndItsBounds960(t *testing.T) {
 	larger := string(largerExplorer([]byte(src), logBufferLarger))
 	split, _, values, grouped := logBufferVariants(t)
 	varBounds := "var (\n\tProducers = 2\n\tCapacity  = 2\n\tMaxLines  = 2\n)\n"
+	const readsMaxLines = "\nfunc lines(b *struct{ MaxLines int }) int {\n\tn := MaxLines\n\tb.MaxLines = n\n\treturn n\n}\n"
 	for _, tc := range []struct {
 		name  string
 		files map[string]string
@@ -91,6 +92,13 @@ func TestGoLargerFindsTheExplorerAndItsBounds960(t *testing.T) {
 			name:  "a test file's constants aren't the package's",
 			files: map[string]string{"explore.go": src, "explore_test.go": "package logbuffer\n\nconst MaxLines = 9\n"},
 			want:  map[string]string{"explore.go": larger},
+		},
+		{
+			// Reading a bound, or setting a field of the same name, doesn't
+			// assign it.
+			name:  "a bound the explorer reads, and a field of its name",
+			files: map[string]string{"explore.go": src + readsMaxLines},
+			want:  map[string]string{"explore.go": larger + readsMaxLines},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -201,6 +209,10 @@ func TestGoLargerSaysWhyItCant960(t *testing.T) {
 	withoutMaxLines := strings.Replace(src, "\tMaxLines  = 2\n", "", 1)
 	_, apart, _, _ := logBufferVariants(t)
 	none := func(name string) string { return "the explorer's files declare no constant or variable named " + name }
+	assigns := func(name string) string {
+		return "the explorer's code assigns " + name + ", so its declaration isn't its only value"
+	}
+	varBounds := strings.ReplaceAll(logBufferBounds, "const (", "var (")
 	for _, tc := range []struct {
 		name  string
 		files map[string]string
@@ -275,6 +287,28 @@ func TestGoLargerSaysWhyItCant960(t *testing.T) {
 			name:  "a bound that repeats the one before it",
 			files: map[string]string{"explore.go": strings.Replace(src, "\tCapacity  = 2\n", "\tCapacity\n", 1)},
 			want:  cant + "Capacity's value isn't a number written out",
+		},
+		{
+			// Rewriting the declaration wouldn't change the size the
+			// explorer runs at, so the check would fail correct code.
+			name:  "a variable bound the explorer sets again in init",
+			files: map[string]string{"explore.go": strings.Replace(src, logBufferBounds, varBounds, 1) + "\nfunc init() { Capacity = 2 }\n"},
+			want:  cant + assigns("Capacity"),
+		},
+		{
+			name:  "a variable bound the explorer increments",
+			files: map[string]string{"explore.go": strings.Replace(src, logBufferBounds, varBounds, 1) + "\nfunc grow() { MaxLines++ }\n"},
+			want:  cant + assigns("MaxLines"),
+		},
+		{
+			name:  "a bound the explorer shadows with :=",
+			files: map[string]string{"explore.go": src + "\nfunc lines() int {\n\tMaxLines := 5\n\treturn MaxLines\n}\n"},
+			want:  cant + assigns("MaxLines"),
+		},
+		{
+			name:  "a bound the explorer ranges over by name",
+			files: map[string]string{"explore.go": src + "\nfunc each() {\n\tfor Producers := range []int{1, 2} {\n\t\t_ = Producers\n\t}\n}\n"},
+			want:  cant + assigns("Producers"),
 		},
 		{
 			name: "a bound in an explorer's file Gobra verifies",

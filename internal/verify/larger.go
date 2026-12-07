@@ -138,12 +138,12 @@ const noNextSize = "no bound has a next size: one size larger needs a number, or
 // declare its bounds, by their names in the package, rewritten. The explorer
 // is found by what the package declares, whatever its files are named
 // (#960): Init with Try or Successors. Its bounds are its own: for each bound
-// with a next size, a constant or package-level variable named after it,
-// declared once in the explorer's files, with its value written as a number.
-// One of the same name elsewhere in the package is the code's, which the
-// explorer may never read, so it's never rewritten. reason says why the gate
-// can't make the explorer one size larger, when it can't, on one line a
-// receipt can carry.
+// with a next size, a package-level constant or variable named after it,
+// declared once in the explorer's files, with its value written as a number,
+// and never assigned there. One of the same name elsewhere in the package is
+// the code's, which the explorer may never read, so it's never rewritten.
+// reason says why the gate can't make the explorer one size larger, when it
+// can't, on one line a receipt can carry.
 func goLarger(dir string, sizes map[string]int) (rewritten map[string][]byte, reason string) {
 	if len(sizes) == 0 {
 		return nil, noNextSize
@@ -162,7 +162,7 @@ func goLarger(dir string, sizes map[string]int) (rewritten map[string][]byte, re
 		return nil, cant + "the code package declares no explorer, Init with Try or Successors"
 	}
 	own := slices.DeleteFunc(slices.Clone(files), func(f goSource) bool { return !slices.Contains(explorer.Files, f.name) })
-	bounds := goBounds(own, sizes)
+	bounds, assigned := goBounds(own, sizes)
 	names := slices.Sorted(maps.Keys(sizes))
 	var problems []string
 	for _, name := range names {
@@ -176,6 +176,10 @@ func goLarger(dir string, sizes map[string]int) (rewritten map[string][]byte, re
 			problems = append(problems, "the explorer's files declare "+name+" only inside a function")
 		case found[0].value == nil:
 			problems = append(problems, name+"'s value isn't a number written out")
+		case assigned[name]:
+			// The explorer would run at the size it assigns, whatever the
+			// declaration says.
+			problems = append(problems, "the explorer's code assigns "+name+", so its declaration isn't its only value")
 		case gobra.HasHeader(string(own[found[0].file].src)):
 			// Gobra proved the file as it's written. Rewritten, it would be
 			// other code than the proof's.
@@ -220,15 +224,35 @@ type goBound struct {
 
 // goBounds finds every constant and variable named after a bound in an
 // explorer's files, a function's own included: one there would hide the
-// package-level one from the code around it.
-func goBounds(files []goSource, sizes map[string]int) map[string][]goBound {
-	found := map[string][]goBound{}
+// package-level one from the code around it. assigned is each bound the
+// files' code assigns, increments or ranges over by name, such as a variable
+// set again in init(), which rewriting its declaration wouldn't change.
+func goBounds(files []goSource, sizes map[string]int) (found map[string][]goBound, assigned map[string]bool) {
+	found, assigned = map[string][]goBound{}, map[string]bool{}
+	assigns := func(e ast.Expr) {
+		if id, ok := e.(*ast.Ident); ok {
+			if _, bound := sizes[id.Name]; bound {
+				assigned[id.Name] = true
+			}
+		}
+	}
 	for i, f := range files {
 		top := map[ast.Decl]bool{}
 		for _, d := range f.file.Decls {
 			top[d] = true
 		}
 		ast.Inspect(f.file, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.AssignStmt:
+				for _, e := range n.Lhs {
+					assigns(e)
+				}
+			case *ast.IncDecStmt:
+				assigns(n.X)
+			case *ast.RangeStmt:
+				assigns(n.Key)
+				assigns(n.Value)
+			}
 			g, ok := n.(*ast.GenDecl)
 			if !ok || g.Tok != token.CONST && g.Tok != token.VAR {
 				return true
@@ -254,7 +278,7 @@ func goBounds(files []goSource, sizes map[string]int) map[string][]goBound {
 			return true
 		})
 	}
-	return found
+	return found, assigned
 }
 
 // boundConst finds a bound's constant in a driver, or a Python core's
