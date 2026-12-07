@@ -122,6 +122,20 @@ func redraw674Older(t *testing.T, s *Server, posters bool, edit func(card *Proje
 	return card
 }
 
+// redraw674Rewrite changes the kept card in the snapshot on disk.
+func redraw674Rewrite(t *testing.T, s *Server, edit func(*Project)) {
+	t.Helper()
+	snap := redraw674Saved(t, s)
+	edit(&snap.Projects[0])
+	gz, err := gzipped(reader631JSON(t, snap))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.writeSnapshot(gz); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // redraw674URLs are every address a card links: its page, image and posters.
 func redraw674URLs(p Project) []string {
 	urls := []string{p.Reader.Page, p.Reader.SVG}
@@ -200,9 +214,11 @@ func TestARestartRedrawsPagesAnOlderRendererDrew674(t *testing.T) {
 }
 
 func TestARestartRefusesDamagedOrMismatchedEvidenceAfterARendererChange674(t *testing.T) {
+	other := strings.Repeat("f", 64)
 	for _, tc := range []struct {
 		name    string
 		edit    func(*Project, *readerEvidence)
+		links   func(*Project)
 		damaged bool
 	}{
 		{name: "damaged", damaged: true},
@@ -219,12 +235,22 @@ func TestARestartRefusesDamagedOrMismatchedEvidenceAfterARendererChange674(t *te
 			p.Reader.Message = "Checked bounded model; an older check said something else. This adds no proof claim."
 		}},
 		{name: "saved before #674", edit: func(p *Project, _ *readerEvidence) { p.ReaderEvidence = "" }},
+		// A card whose links don't name its own identity wasn't published
+		// as the dashboard publishes cards.
+		{name: "an identity its page doesn't name", links: func(p *Project) { p.Reader.Fingerprint = "sha256:" + other }},
+		{name: "a page that isn't one", links: func(p *Project) {
+			p.Reader.Page = "/reader/" + strings.TrimPrefix(p.Reader.Fingerprint, "sha256:") + ".svg"
+		}},
+		{name: "an image of another identity", links: func(p *Project) { p.Reader.SVG = "/reader/" + other + ".svg" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, r, f, _ := redraw674Kept(t)
 			older := redraw674Older(t, s, true, tc.edit)
 			if tc.damaged {
 				reader631Write(t, s.readerFile(strings.TrimPrefix(older.Reader.Fingerprint, "sha256:")), []byte("corrupt reader cache entry"))
+			}
+			if tc.links != nil {
+				redraw674Rewrite(t, s, tc.links)
 			}
 			cold := &Server{Cache: s.Cache, Repos: []*Repo{{Name: r.Name}}}
 			cold.loadSnapshot()
@@ -266,6 +292,76 @@ func TestARestartWithTheSameRendererChangesNothing674(t *testing.T) {
 	}
 	if !reflect.DeepEqual(redraw674Files(t, filepath.Join(s.Cache, "readers")), readers) {
 		t.Fatal("a restart with the same renderer rewrote reader evidence")
+	}
+}
+
+// A card without a chart has no image or posters, and its page is drawn
+// again the same way, with no image link to carry (#674). A restart doesn't
+// recompute the identity an older renderer gave a page, so here it's any
+// other one.
+func TestARestartRedrawsACardWithoutAChart674(t *testing.T) {
+	f := reader631FixtureFor(t, 3, "Ready")
+	delete(f.Files, ".invariant/view.json")
+	f.Report.Reader.Chart = nil
+	f.Report.Reader.Unavailable = &verify.ReaderDiagnostic{Code: "missing_view", Message: "No reader chart is available. Supply .invariant/view.json and verify again."}
+	f.bind(t)
+	r := reader631Repo(t, "owner/redraw", strings.Repeat("d", 40), 674, []reader631Fixture{f}, reader631Archive(t, []reader631Fixture{f}, nil))
+	s := &Server{Repos: []*Repo{r}, Cache: t.TempDir()}
+	reader631Load(t, s, r)
+	now := readerRecoveryProject(t, redraw674Saved(t, s), r.Name, f.Dir)
+	if now.Reader.Status != "missing_view" || now.Reader.SVG != "" || now.Poster != nil || now.ReaderEvidence == "" {
+		t.Fatalf("the kept card needs no chart and its evidence's digest: %+v %+v", now.Reader, now.Poster)
+	}
+	key := strings.TrimPrefix(now.Reader.Fingerprint, "sha256:")
+	other := strings.TrimPrefix(readerHash([]byte("an older renderer drew "+key)), "sha256:")
+	b, err := os.ReadFile(s.readerFile(key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader631Write(t, s.readerFile(other), b)
+	if err := os.Remove(s.readerFile(key)); err != nil {
+		t.Fatal(err)
+	}
+	older := "/reader/" + other + ".html?h=0123456789abcdef"
+	redraw674Rewrite(t, s, func(p *Project) { p.Reader.Fingerprint, p.Reader.Page = "sha256:"+other, older })
+	cold := &Server{Cache: s.Cache, Repos: []*Repo{{Name: r.Name}}}
+	cold.loadSnapshot()
+	if w := reader631GET(cold, "GET", "/api/state.json", ""); w.Code != 200 {
+		t.Fatalf("a restart after a change to how a card without a chart is drawn served %d", w.Code)
+	}
+	if got := readerRecoveryProject(t, cache730State(t, cold), r.Name, f.Dir); *got.Reader != *now.Reader || got.Poster != nil || got.ReaderEvidence != now.ReaderEvidence {
+		t.Fatalf("the redrawn card isn't the current one:\n got %+v\nwant %+v", got.Reader, now.Reader)
+	}
+	if w, want := reader631GET(cold, "GET", now.Reader.Page, ""), reader631GET(s, "GET", now.Reader.Page, ""); w.Code != 200 || w.Body.String() != want.Body.String() {
+		t.Fatalf("the redrawn page isn't the current one: %d", w.Code)
+	}
+	if w := reader631GET(cold, "GET", older, ""); w.Code != 404 {
+		t.Fatalf("the older identity still serves its page: %d", w.Code)
+	}
+}
+
+// The first restart of a dashboard that keeps digests, on a snapshot saved
+// before it did, names each card's evidence once the card is restored as it
+// was, so the next change to how pages are drawn is redrawn at once (#674).
+func TestASnapshotSavedBefore674NamesItsEvidenceAtItsFirstRestart674(t *testing.T) {
+	s, r, f, now := redraw674Kept(t)
+	redraw674Rewrite(t, s, func(p *Project) { p.ReaderEvidence = "" })
+	cold := &Server{Cache: s.Cache, Repos: []*Repo{{Name: r.Name}}}
+	cold.loadSnapshot()
+	if p := readerRecoveryProject(t, cache730State(t, cold), r.Name, f.Dir); *p.Reader != *now.Reader || p.ReaderEvidence != now.ReaderEvidence {
+		t.Fatalf("the restored card doesn't name its evidence: %q", p.ReaderEvidence)
+	}
+	if p := readerRecoveryProject(t, redraw674Saved(t, cold), r.Name, f.Dir); p.ReaderEvidence != now.ReaderEvidence {
+		t.Fatalf("the snapshot saved at the restart doesn't name its evidence: %q", p.ReaderEvidence)
+	}
+	redraw674Older(t, s, true, nil)
+	again := &Server{Cache: s.Cache, Repos: []*Repo{{Name: r.Name}}}
+	again.loadSnapshot()
+	if w := reader631GET(again, "GET", "/api/state.json", ""); w.Code != 200 {
+		t.Fatalf("the next change to how pages are drawn served %d", w.Code)
+	}
+	if p := readerRecoveryProject(t, cache730State(t, again), r.Name, f.Dir); *p.Reader != *now.Reader {
+		t.Fatalf("the redrawn card isn't the current one: %+v", p.Reader)
 	}
 }
 
@@ -381,6 +477,15 @@ func TestARestartRedrawsProposalAndOptionPages674(t *testing.T) {
 	// saved. The next restart restores them as they are.
 	cache730DiskMatches(t, cold, got)
 	cache730WantWork(t, cold, [3]uint64{1, 2, 3})
+	// Once written, a redrawn page's record is let go, as every written
+	// record is (#979).
+	cold.proposals.mu.Lock()
+	for _, entry := range cold.proposals.entries {
+		if entry.record != nil || entry.saved != cold.proposalFile(entry) {
+			t.Errorf("a redrawn page kept its record after writing it to %q", entry.saved)
+		}
+	}
+	cold.proposals.mu.Unlock()
 	again := &Server{Cache: s.Cache, Repos: []*Repo{{Name: c.Repo}}}
 	again.loadSnapshot()
 	if !reflect.DeepEqual(cache730Refs(cache730State(t, again)), refs) {
@@ -406,6 +511,25 @@ func TestARestartRedrawsProposalAndOptionPages674(t *testing.T) {
 	restored := cache730State(t, damaged)
 	if d := cache730Issue(t, &restored, c.Repo, 730).Waiting.Reader; d == nil || d.Status != "cached_evidence" || d.SVG != "" || "sha256:"+key == d.Fingerprint {
 		t.Fatalf("a record that isn't its card's was redrawn: %+v", d)
+	}
+
+	// Nor is the card's own record drawn again when it draws another
+	// outcome than the card shows: the comparison waits for its next check.
+	snap = cache730State(t, again)
+	w = cache730Issue(t, &snap, c.Repo, 730).Waiting
+	key = strings.TrimPrefix(w.Reader.Fingerprint, "sha256:")
+	reader631Write(t, again.comparisonFile(key), readerJSON(c))
+	redraw674Elder(t, s, w.Reader, &w.Posters)
+	w.Reader.Status = "too_large"
+	if gz, err = gzipped(readerJSON(snap)); err != nil {
+		t.Fatal(err)
+	}
+	s.saveSnapshot(gz)
+	outcome := &Server{Cache: s.Cache, Repos: []*Repo{{Name: c.Repo}}}
+	outcome.loadSnapshot()
+	restored = cache730State(t, outcome)
+	if d := cache730Issue(t, &restored, c.Repo, 730).Waiting.Reader; d == nil || d.Status != "cached_evidence" || "sha256:"+key == d.Fingerprint {
+		t.Fatalf("a record that draws another outcome than its card was redrawn: %+v", d)
 	}
 }
 

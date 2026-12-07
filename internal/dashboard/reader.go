@@ -27,9 +27,13 @@ import (
 	"github.com/gitdek/invariant/internal/verify"
 )
 
-// Change this when the presentation or its validation contract changes. The
-// identity also includes the actual SVG and page template, so renderer changes
-// cannot reuse an earlier explanation's URL.
+// Change this when what a reader record keeps, or how it's checked, changes:
+// a restart refuses a record of another format and waits for GitHub to read
+// it again. A change only to how pages are drawn needs no new format. The
+// identity includes the outcome, words, SVG, posters and bug panels, so the
+// same evidence drawn differently gets another identity, and a restart draws
+// its page again under that one while its outcome and words hold (#674). The
+// page's own hash versions its URL (#786).
 const readerFormat = "1: checked receipt, native SVG, complete report"
 
 type ReaderPresentation struct {
