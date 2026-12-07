@@ -11,6 +11,15 @@ import (
 	"testing"
 )
 
+// Each test here runs the whole gate, Gobra's proof and TLC included, one
+// run at a time, so only what takes the real gate is here: the example's
+// explorer, renamed, gets the check one size larger, and a check the gate
+// can't make, in the package or in the sandbox's copy, is a row that leaves
+// the gate's verdict as it was. How the check finds an explorer and its
+// bounds, what each layout of the explorer reaches one size larger, and why
+// the gate can't make one larger are pinned without Docker, in
+// larger_explorer_960_test.go and goexplorer_960_test.go (#960).
+
 // logBufferWith is a copy of the log buffer whose explorer is files, in
 // place of explore.go.
 func logBufferWith(t *testing.T, files map[string]string) string {
@@ -26,39 +35,6 @@ func logBufferWith(t *testing.T, files map[string]string) string {
 		}
 	}
 	return dir
-}
-
-// The gate explores whatever file of the package declares Init and
-// Successors, so the check one size larger finds the explorer the same way,
-// and its bounds in the explorer's own files. Renamed, split across files,
-// or declared as function values, the log buffer's explorer gets the very
-// check it gets in explore.go (#960).
-func TestAnyGoExplorerGetsTheCheckOneSizeLarger960(t *testing.T) {
-	src := logBufferExplorer(t)
-	split, _, values, _ := logBufferVariants(t)
-	baseline := run(t, copyProject(t, "testdata/examples/03-log-buffer", nil))
-	if !baseline.Passed || !baseline.EverySize() || baseline.Larger == nil || !baseline.Larger.Required {
-		t.Fatalf("with explore.go, the log buffer should be proved at every size: passed %v, larger %+v", baseline.Passed, baseline.Larger)
-	}
-	for _, tc := range []struct {
-		name  string
-		files map[string]string
-	}{
-		{"renamed", map[string]string{"environment.go": src}},
-		{"split across files", split},
-		{"function values", map[string]string{"environment.go": values}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			r := run(t, logBufferWith(t, tc.files))
-			if r.Larger == nil || !reflect.DeepEqual(*r.Larger, *baseline.Larger) {
-				t.Fatalf("larger %+v; want the check explore.go gets: %+v", r.Larger, baseline.Larger)
-			}
-			if !r.Passed || !r.EverySize() {
-				t.Errorf("passed %v, claim %q; want proved at every size", r.Passed, r.Claim())
-			}
-		})
-	}
 }
 
 // The log buffer example itself, whose explorer tries every step through
@@ -84,57 +60,26 @@ func TestTheLogBufferExampleRenamedGetsTheCheckOneSizeLarger960(t *testing.T) {
 	}
 }
 
-// An explorer that names no constant after one of its bounds can't be made
-// one size larger. The gate claims nothing there, as before, and fails
-// nothing, but the receipt now says why rather than nothing (#960).
-func TestAGoExplorerWithoutItsBoundSaysWhy960(t *testing.T) {
-	src := strings.ReplaceAll(logBufferExplorer(t), "MaxLines", "MaxWrites")
-	r := run(t, logBufferWith(t, map[string]string{"explore.go": src}))
-	const want = "the explorer can't be made one size larger: the explorer's files declare no constant or variable named MaxLines"
+// A constant named after a bound is the explorer's only where the explorer
+// declares it. Main read only explore.go, so a copy of the log buffer whose
+// production code names a constant after a bound, and whose explorer names
+// its size another way, passed with no check one size larger. Taking the
+// constant from wherever the package declared it rewrote one the explorer
+// never reads, and failed correct code. It passes again, with the row saying
+// why the check isn't claimed (#960). Every reason the gate gives in the
+// package takes this one's way to the receipt, so the rest are pinned
+// without the gate, by TestGoLargerSaysWhyItCant960.
+func TestABoundOutsideTheExplorerLeavesTheVerdictAsItWas960(t *testing.T) {
+	r := run(t, logBufferWith(t, map[string]string{
+		"explore.go": strings.ReplaceAll(logBufferExplorer(t), "Capacity", "BufferSize"),
+		"config.go":  "package logbuffer\n\n// Capacity is the production buffer's size.\nconst Capacity = 1024\n",
+	}))
+	const want = "the explorer can't be made one size larger: the explorer's files declare no constant or variable named Capacity"
 	if r.Larger == nil || r.Larger.Required || r.Larger.Passed || r.Larger.Message != want {
 		t.Fatalf("larger %+v; want nothing claimed, because %q", r.Larger, want)
 	}
 	if !r.Passed || r.Claim() != "proved" {
-		t.Errorf("passed %v, claim %q; want a pass, proved but not at every size", r.Passed, r.Claim())
-	}
-}
-
-// A constant named after a bound is the explorer's only where the explorer
-// declares it. Main read only explore.go, so these copies of the log buffer,
-// where no explorer's file names the bound, passed with no check one size
-// larger. Taking the constant from wherever the package declared it rewrote
-// one the explorer never reads, and failed correct code. They pass again,
-// with the row saying why the check isn't claimed (#960).
-func TestABoundOutsideTheExplorerLeavesTheVerdictAsItWas960(t *testing.T) {
-	src := logBufferExplorer(t)
-	_, apart, _, _ := logBufferVariants(t)
-	const cant = "the explorer can't be made one size larger: "
-	none := func(name string) string { return "the explorer's files declare no constant or variable named " + name }
-	for _, tc := range []struct {
-		name  string
-		files map[string]string
-		want  string
-	}{
-		{"a production constant", map[string]string{
-			"explore.go": strings.ReplaceAll(src, "Capacity", "BufferSize"),
-			"config.go":  "package logbuffer\n\n// Capacity is the production buffer's size.\nconst Capacity = 1024\n",
-		}, cant + none("Capacity")},
-		{"a bound only in a generator the build ignores", map[string]string{
-			"explore.go": strings.ReplaceAll(src, "MaxLines", "LinesEach"),
-			"gen.go":     "//go:build ignore\n\npackage main\n\n// MaxLines is what the generator writes.\nconst MaxLines = 2\n\nfunc main() {}\n",
-		}, cant + none("MaxLines")},
-		{"bounds apart from the explorer", apart, cant + none("Capacity") + "; " + none("MaxLines") + "; " + none("Producers")},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			r := run(t, logBufferWith(t, tc.files))
-			if r.Larger == nil || r.Larger.Required || r.Larger.Passed || r.Larger.Message != tc.want {
-				t.Fatalf("larger %+v; want nothing claimed, because %q", r.Larger, tc.want)
-			}
-			if !r.Passed || r.Claim() != "proved" {
-				t.Errorf("passed %v, claim %q; want a pass, proved, as before", r.Passed, r.Claim())
-			}
-		})
+		t.Errorf("passed %v, claim %q; want a pass, proved, as before", r.Passed, r.Claim())
 	}
 }
 
@@ -142,7 +87,8 @@ func TestABoundOutsideTheExplorerLeavesTheVerdictAsItWas960(t *testing.T) {
 // git's selection of it. Where the two differ, as with a file git ignores,
 // the copy can refuse what the package allowed. That's a check not claimed,
 // with the copy's reason, and never a gate that ends without a receipt
-// (#960).
+// (#960). The copy's refusal itself is pinned without the gate, by
+// TestTheSandboxsCopyRefusesWhatGitLeavesOut960.
 func TestARefusalInTheSandboxsCopyIsARow960(t *testing.T) {
 	src := logBufferExplorer(t)
 	dir := logBufferWith(t, map[string]string{

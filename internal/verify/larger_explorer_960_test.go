@@ -2,6 +2,7 @@ package verify
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -116,6 +117,109 @@ func TestGoLargerFindsTheExplorerAndItsBounds960(t *testing.T) {
 			}
 			if !reflect.DeepEqual(rewritten, tc.want) {
 				t.Errorf("rewritten:\n%v\nwant:\n%v", rewritten, tc.want)
+			}
+		})
+	}
+}
+
+// The gate's tests hand goLarger the log buffer's bounds one size larger as
+// the gate makes them from its ratified bounds, so they ask what the gate
+// asks of the log buffer's copies (#960).
+func TestLogBufferLargerIsTheGates960(t *testing.T) {
+	b, err := os.ReadFile("testdata/examples/03-log-buffer/_invariant/ratified.lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lock project.Lock
+	if err := json.Unmarshal(b, &lock); err != nil {
+		t.Fatal(err)
+	}
+	if _, sizes := largerBounds(lock.Bounds); !reflect.DeepEqual(sizes, logBufferLarger) {
+		t.Errorf("one size larger, the gate makes the log buffer's bounds %v; the tests use %v", sizes, logBufferLarger)
+	}
+}
+
+// The gate explores whatever file of the package declares Init and
+// Successors, so the check one size larger finds the explorer the same way,
+// and its bounds in the explorer's own files. Renamed, split across files,
+// or declared as function values, the log buffer's explorer, made one size
+// larger, reaches the very states explore.go reaches there, in as many
+// levels, and more than at its bounds. The sandbox's agreement step runs
+// here as the gate runs it, with the harness's directory in place of the
+// container's, so it needs no Docker. TLC's side of the check doesn't depend
+// on the explorer's files, and TestTheLogBufferHoldsAtEverySize shows
+// explore.go's count agrees with it (#960).
+func TestAnyGoExplorerReachesWhatExploreGoReachesOneSizeLarger960(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and explores the log buffer at its bounds, and one size larger in each layout")
+	}
+	for _, tool := range []string{"sh", "go"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("no %s on PATH", tool)
+		}
+	}
+	mod, err := os.ReadFile("testdata/examples/03-log-buffer/go.mod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// explore runs the agreement step on the log buffer with files for its
+	// explorer, made one size larger to sizes, when there are any, as
+	// exploreLarger makes the sandbox's copy.
+	explore := func(t *testing.T, files map[string]string, sizes map[string]int) Exploration {
+		t.Helper()
+		pkg := logBufferPackage(t, files)
+		root := filepath.Dir(pkg)
+		if err := os.WriteFile(filepath.Join(root, "go.mod"), mod, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if sizes != nil {
+			rewritten, reason := goLarger(pkg, sizes)
+			if reason != "" {
+				t.Fatalf("the gate can't make the explorer larger: %s", reason)
+			}
+			for name, b := range rewritten {
+				if err := os.WriteFile(filepath.Join(pkg, name), b, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		agree := t.TempDir()
+		if err := os.WriteFile(filepath.Join(agree, "zz_invariant_agreement_test.go"), []byte(explorerTest(pkg, "logbuffer")), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("sh", "-c", strings.ReplaceAll(agreementStep, "/agree/", agree+"/"))
+		cmd.Dir = root
+		cmd.Env = append(os.Environ(), "PKG=logbuffer", "GOFLAGS=-mod=readonly", "GOWORK=off", "CGO_ENABLED=0")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("the agreement step didn't run: %v\n%s", err, out)
+		}
+		e, err := parseLarger(string(out))
+		if err != nil || !e.OK {
+			t.Fatalf("the harness explored nothing: %+v, %v\n%s", e, err, out)
+		}
+		return e
+	}
+	src := logBufferExplorer(t)
+	split, _, values, grouped := logBufferVariants(t)
+	at := explore(t, map[string]string{"explore.go": src}, nil)
+	larger := explore(t, map[string]string{"explore.go": src}, logBufferLarger)
+	if larger.States <= at.States {
+		t.Fatalf("one size larger, explore.go reaches %d states, and %d at its bounds; want more", larger.States, at.States)
+	}
+	t.Logf("explore.go reaches %d states in %d levels at its bounds, and %d in %d one size larger", at.States, at.Depth, larger.States, larger.Depth)
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+	}{
+		{"renamed", map[string]string{"environment.go": src}},
+		{"split across files, each holding some of its bounds", split},
+		{"function values", map[string]string{"environment.go": values}},
+		{"grouped function values", map[string]string{"environment.go": grouped}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := explore(t, tc.files, logBufferLarger); got != larger {
+				t.Errorf("one size larger, it reaches %d states in %d levels; explore.go reaches %d in %d", got.States, got.Depth, larger.States, larger.Depth)
 			}
 		})
 	}
