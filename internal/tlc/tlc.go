@@ -278,11 +278,15 @@ func (r Runner) run(ctx context.Context, dir, module string, silence time.Durati
 }
 
 // Match diagnostic lines, not names in SANY progress or values in a trace.
-var memoryDiagnostic = regexp.MustCompile(`(?im)^[\t ]*(?:(?:Exception in thread "[^"\r\n]+"|Caused by:|Suppressed:|Error:|The exception was a)[\t ]+)?(?:(?:java\.lang\.)?OutOfMemoryError(?::[^\r\n]*)?|Java heap space|GC overhead limit exceeded)[\t ]*\r?$`)
+// The JVM and TLC name the exception by its class, java.lang.OutOfMemoryError.
+// A model can print a bare identifier on a line of its own: PrintT prints a
+// model value bare, and TLC's own messages print the value they were given
+// on a line of their own. So OutOfMemoryError alone is never memory (#961).
+var memoryDiagnostic = regexp.MustCompile(`(?im)^[\t ]*(?:(?:Exception in thread "[^"\r\n]+"|Caused by:|Suppressed:|Error:|The exception was a)[\t ]+)?(?:java\.lang\.OutOfMemoryError(?::[^\r\n]*)?|Java heap space|GC overhead limit exceeded)[\t ]*\r?$`)
 
 // TLC's general exception frame puts ExecutionException's cause after a
-// colon, sometimes on the next line. Require the cause's exception type.
-var wrappedMemoryDiagnostic = regexp.MustCompile(`(?im)^[\t ]*The exception was a java\.util\.concurrent\.ExecutionException[\t ]*(?:\r?\n[\t ]*)?:[\t ]+(?:java\.lang\.)?OutOfMemoryError(?::[^\r\n]*)?[\t ]*\r?$`)
+// colon, sometimes on the next line. Require the cause's exception class.
+var wrappedMemoryDiagnostic = regexp.MustCompile(`(?im)^[\t ]*The exception was a java\.util\.concurrent\.ExecutionException[\t ]*(?:\r?\n[\t ]*)?:[\t ]+java\.lang\.OutOfMemoryError(?::[^\r\n]*)?[\t ]*\r?$`)
 
 // Resource failures override partial success and counterexamples alike. None
 // of an unfinished check's output can establish model evidence. Only a memory
