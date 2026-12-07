@@ -11,6 +11,7 @@ import (
 	"go/token"
 	"io"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -73,7 +74,33 @@ var goTestingDeclarations = map[string]string{
 	"tRunner":                "sha256:c3f62db1cf9d01636aad25d0258c36a57a4f959aa109f4ec8f196f5589133f55",
 }
 
-func prepareGoTesting(ctx context.Context, env RepositoryProcessTransport, in RepositoryAcceptanceInvocation) (string, error) {
+// goWithoutAddedTests is a pinned test's package that doesn't build without
+// the Go test files the build added to it. The pinned test is judged without
+// them, so the check fails and says why (#870).
+type goWithoutAddedTests struct {
+	files []string
+	err   error
+	out   []byte
+}
+
+func (e *goWithoutAddedTests) Error() string {
+	out := e.out
+	const most = 2000
+	if len(out) > most {
+		out = out[:most]
+	}
+	return fmt.Sprintf("the pinned test's package doesn't build without the Go test files the build added (%s). "+
+		"A test file the build adds can't decide how the tests that judge the build run, so what the pinned test needs belongs in production code or in the plan's own files: %v: %s",
+		strings.Join(e.files, ", "), e.err, strings.TrimSpace(string(out)))
+}
+
+func (e *goWithoutAddedTests) Unwrap() error { return e.err }
+
+// prepareGoTesting builds the instrumented test binary. hidden names the Go
+// test files the build added to the pinned test's package, relative to the
+// part, where the go command runs: the overlay hides them, so nothing they
+// declare, import or run as the binary starts reaches the pinned test (#870).
+func prepareGoTesting(ctx context.Context, env RepositoryProcessTransport, in RepositoryAcceptanceInvocation, hidden []string) (string, error) {
 	private := "go-producer-" + in.Binding.InvocationID
 	reader, err := env.Stage(ctx, private+"/read.go", []byte(goTestingSourceReader))
 	if err != nil {
@@ -98,7 +125,11 @@ func prepareGoTesting(ctx context.Context, env RepositoryProcessTransport, in Re
 	if err != nil {
 		return "", err
 	}
-	data, err := json.Marshal(struct{ Replace map[string]string }{map[string]string{source.Path: file}})
+	replace := map[string]string{source.Path: file}
+	for _, name := range hidden {
+		replace[name] = ""
+	}
+	data, err := json.Marshal(struct{ Replace map[string]string }{replace})
 	if err != nil {
 		return "", err
 	}
@@ -113,6 +144,11 @@ func prepareGoTesting(ctx context.Context, env RepositoryProcessTransport, in Re
 	argv := append([]string{"go", "test", "-c", "-o", binary, "-overlay=" + overlay}, in.Argv[2:]...)
 	out, err = env.Run(ctx, argv)
 	if err := errors.Join(err, ctx.Err()); err != nil {
+		// Discovery compiled the package with every file, so a package
+		// that doesn't compile now needs what only the hidden files hold.
+		if len(hidden) > 0 && ctx.Err() == nil && repositoryCommandFailed(err) {
+			return "", &goWithoutAddedTests{files: slices.Clone(hidden), err: err, out: out}
+		}
 		return "", fmt.Errorf("compile instrumented Go tests: %w: %s", err, out)
 	}
 	return binary, nil

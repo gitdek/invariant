@@ -89,7 +89,9 @@ func Markdown(r *verify.Report) string {
 		} else if l.Required {
 			writeRow("One size larger", false, "code and model differ, so the code carries a bound", fmt.Sprintf("%s states, depth %d, where the model has %s, depth %d, within %s", thousands(l.States), l.Depth, thousands(l.WantStates), l.WantDepth, render.bounds(l.Bounds)))
 		} else {
-			fmt.Fprintf(&b, "| One size larger | ➖ not claimed | %s |\n", strings.ReplaceAll(firstLine(l.Message), "|", "\\|"))
+			// The reason can name a file of the checked repository, so it's
+			// literal text: a name can't mention, link or open markup (#960).
+			fmt.Fprintf(&b, "| One size larger | ➖ not claimed | %s |\n", componentLiteral(firstLine(l.Message)))
 		}
 	}
 	// A component receipt says what the check one size larger did too

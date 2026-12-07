@@ -80,7 +80,8 @@ type Report struct {
 	Components  *ComponentEvidence       `json:"components,omitempty"`
 	Application *PythonApplicationReport `json:"application,omitempty"`
 	// Larger is agreement again, one size past the bounds, for code whose
-	// explorer names its bounds (D-0068).
+	// explorer names its bounds (D-0068). For a Go project whose explorer
+	// can't be made larger, it claims nothing and says why (#960).
 	Larger *Larger `json:"larger,omitempty"`
 	// Existing is the code an existing-code project checked, as it was
 	// (D-0054). The fingerprint covers it, so a receipt names that code.
@@ -646,10 +647,11 @@ func gateSelected(ctx context.Context, dir, outDir string, tc toolchain.Toolchai
 	// its bounds, and for code whose exhaustive TypeScript or Python driver
 	// does (D-0076). TLC and the exploration run beside everything else.
 	var (
-		larger      map[string]string
-		largerTLC   *tlc.Result
-		largerCode  *Exploration
-		largerError string
+		larger        map[string]string
+		largerTLC     *tlc.Result
+		largerCode    *Exploration
+		largerError   string
+		largerRefusal string
 	)
 	var exploreLarger func() (Exploration, error)
 	if !model {
@@ -657,7 +659,14 @@ func gateSelected(ctx context.Context, dir, outDir string, tc toolchain.Toolchai
 		larger, sizes = largerBounds(p.Lock.Bounds)
 		switch l := lang.(type) {
 		case Go:
-			if explorer, err := os.ReadFile(filepath.Join(p.CodeDir(), explorerFile)); err == nil && declaresBounds(explorer, sizes) {
+			// The explorer is found by what the package declares, whatever
+			// its files are named, and its bounds in its own files. Where the
+			// gate can't make them one size larger, in the package or in the
+			// sandbox's copy of it, it claims nothing there, and the receipt
+			// says why (#960).
+			if _, reason := goLarger(p.CodeDir(), sizes); reason != "" {
+				largerError = reason
+			} else {
 				exploreLarger = func() (Exploration, error) { return l.exploreLarger(ctx, p.Dir, p.CodeDir(), sizes) }
 			}
 		case TypeScript:
@@ -700,6 +709,12 @@ func gateSelected(ctx context.Context, dir, outDir string, tc toolchain.Toolchai
 			if !after {
 				spawn(func() error {
 					e, err := exploreLarger()
+					if refused := (*largerRefused)(nil); errors.As(err, &refused) {
+						mu.Lock()
+						largerRefusal = refused.reason
+						mu.Unlock()
+						return nil
+					}
 					if err != nil {
 						return err
 					}
@@ -785,6 +800,11 @@ func gateSelected(ctx context.Context, dir, outDir string, tc toolchain.Toolchai
 	}
 	replaysOK := activateBugReplays(r)
 	r.Passed = r.Passed && modelPassed(r) && replaysOK
+	// A refusal in the sandbox's copy claims nothing, as one in the package
+	// does, unless TLC has already said why there (#960).
+	if largerRefusal != "" && largerError == "" && (largerTLC == nil || largerTLC.Outcome == tlc.Passed) {
+		largerTLC, largerCode, largerError = nil, nil, largerRefusal
+	}
 	if larger != nil && (largerTLC != nil || largerError != "") {
 		r.Larger = compareLarger(larger, largerTLC, largerCode, largerError)
 		// Code split from its environment must agree one size larger too,

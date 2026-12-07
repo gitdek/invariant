@@ -178,8 +178,11 @@ func repositoryInvocation(plan *Plan, test Test, selection RepositoryAcceptanceS
 // The shared lifecycle has already selected and discovered this invocation.
 // The transport owns all acquired handles until the part's bounded cleanup;
 // the producer and collector reuse the host's binding without another attempt.
-func runRepositoryGoAcceptance(ctx context.Context, part repository.Part, in RepositoryAcceptanceInvocation, transport RepositoryProcessTransport) (RepositoryAcceptanceEvidence, []byte, error) {
-	run := &GoAcceptanceRun{Invocation: cloneGoInvocation(in), invocation: cloneGoInvocation(in), environment: transport}
+// hidden names the Go test files the build added to the pinned test's
+// package, relative to the part: the binary the pinned test runs from is
+// built without them (#870).
+func runRepositoryGoAcceptance(ctx context.Context, part repository.Part, in RepositoryAcceptanceInvocation, transport RepositoryProcessTransport, hidden ...string) (RepositoryAcceptanceEvidence, []byte, error) {
+	run := &GoAcceptanceRun{Invocation: cloneGoInvocation(in), invocation: cloneGoInvocation(in), environment: transport, hidden: slices.Clone(hidden)}
 	startErr := run.start(ctx, part)
 	if run.Process == nil {
 		err := errors.Join(startErr, ctx.Err())

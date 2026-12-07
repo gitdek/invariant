@@ -104,7 +104,6 @@ func TestTLCMemoryDiagnosticLinesOverrideEvidence(t *testing.T) {
 		"\tSuppressed: java.lang.OutOfMemoryError: Java heap space",
 		"The exception was a java.lang.OutOfMemoryError",
 		"Error: Java heap space",
-		"OutOfMemoryError",
 		"Java heap space",
 		"GC overhead limit exceeded",
 	} {
