@@ -37,7 +37,9 @@ type Status struct {
 // formalizing, answering, ratifying or building, or nothing yet, since
 // when, and the coding agent and output directory of its current run. A
 // finished step also says when the watcher saw it end, and the limit its
-// agent ran under, which a later watcher's -timeout doesn't change.
+// agent ran under, which a later watcher's -timeout doesn't change. A step
+// that waits for one of the watcher's agent slots says so, while it waits
+// (#958).
 type Step struct {
 	Issue int        `json:"issue"`
 	Doing string     `json:"doing,omitempty"`
@@ -46,6 +48,18 @@ type Step struct {
 	Run   string     `json:"run,omitempty"`   // opaque directory basename under the issue's work directory
 	Ended *time.Time `json:"ended,omitempty"` // when the step ended, as the watcher recorded it, never inferred
 	Limit float64    `json:"limit,omitempty"` // seconds its agent's run could take, on a finished step
+	Slot  *SlotWait  `json:"slot,omitempty"`  // its wait for an agent slot, while it waits (#958)
+}
+
+// SlotWait is a step's wait for one of its watcher's agent slots, which
+// the agent operations of the watcher's other steps hold (#958): since when
+// it has waited, and the issues of the steps that hold the slots. The
+// watcher writes it only while the step waits, and takes it away in the
+// same write that has the step hold a slot, or as soon as it stops waiting.
+// A watcher built before #958 never writes it.
+type SlotWait struct {
+	Since   time.Time `json:"since"`
+	Holders []int     `json:"holders"`
 }
 
 // Update is the watcher's next snapshot of its steps, at the time at, as

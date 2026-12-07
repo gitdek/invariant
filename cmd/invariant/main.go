@@ -1154,11 +1154,7 @@ func watchWithFactory(ctx context.Context, args []string, start func(context.Con
 	f.Activity = func(steps []factory.Step) {
 		statusMu.Lock()
 		defer statusMu.Unlock()
-		running := make([]dashboard.Step, 0, len(steps))
-		for _, s := range steps {
-			running = append(running, dashboard.Step{Issue: s.Issue, Doing: s.Doing, Since: s.Since.UTC(), Agent: s.Agent, Run: s.Run})
-		}
-		writeStatus(running)
+		writeStatus(statusSteps(steps))
 	}
 	f.Finished = func(s factory.Step) {
 		statusMu.Lock()
@@ -1198,6 +1194,24 @@ func watchWithFactory(ctx context.Context, args []string, start func(context.Con
 		return fail(err)
 	}
 	return 0
+}
+
+// statusSteps is the running steps as the watcher's status file records
+// them for the dashboard: each step's issue, what it's doing and since when,
+// its agent and run, and, while it waits for one of the watcher's agent
+// slots, since when it has waited and the issues whose steps hold the
+// slots (#958). The factory takes that wait away in the same change that
+// gives the step its slot, so the write that follows records it no more.
+func statusSteps(steps []factory.Step) []dashboard.Step {
+	running := make([]dashboard.Step, 0, len(steps))
+	for _, s := range steps {
+		step := dashboard.Step{Issue: s.Issue, Doing: s.Doing, Since: s.Since.UTC(), Agent: s.Agent, Run: s.Run}
+		if s.Slot != nil {
+			step.Slot = &dashboard.SlotWait{Since: s.Slot.Since.UTC(), Holders: slices.Clone(s.Slot.Holders)}
+		}
+		running = append(running, step)
+	}
+	return running
 }
 
 func scopeCmd(ctx context.Context, args []string) int {
