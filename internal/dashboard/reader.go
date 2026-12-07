@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
+	"hash"
 	"html/template"
 	"io"
 	"maps"
@@ -131,6 +132,87 @@ func readerJSON(v any) []byte {
 	return b
 }
 
+// readerJSONHash is readerHash(readerJSON(v)) without the copy of the
+// encoding that json.Marshal returns, which for a draft's evidence holds
+// every source again (#979). An Encoder writes what Marshal returns, then a
+// newline, which digestWriter leaves out.
+func readerJSONHash(v any) string {
+	w := &digestWriter{h: sha256.New()}
+	if err := json.NewEncoder(w).Encode(v); err != nil || !bytes.Equal(w.last, []byte("\n")) {
+		return readerHash(readerJSON(v))
+	}
+	return fmt.Sprintf("sha256:%x", w.h.Sum(nil))
+}
+
+// withRecord calls use with readerJSON(v), the record a cache file holds,
+// where the encoder wrote it rather than in a copy, when it writes it at
+// once. use mustn't keep the bytes.
+func withRecord(v any, use func([]byte) error) error { return withJSON(v, true, use) }
+
+// withJSON is withRecord, escaping HTML in strings only when asked.
+func withJSON(v any, escapeHTML bool, use func([]byte) error) error {
+	w := &recordWriter{use: use}
+	e := json.NewEncoder(w)
+	e.SetEscapeHTML(escapeHTML)
+	if err := e.Encode(v); err != nil {
+		return err
+	}
+	if !w.used {
+		// The encoder wrote it in pieces, so they were kept.
+		if !bytes.HasSuffix(w.held, []byte("\n")) {
+			return fmt.Errorf("encoding the record ended early")
+		}
+		return use(w.held[:len(w.held)-1])
+	}
+	return w.err
+}
+
+// recordWriter takes what a json.Encoder writes: the record, then a newline.
+// Compact JSON holds no other newline, so a write ending in one ends it.
+type recordWriter struct {
+	use  func([]byte) error
+	held []byte
+	used bool
+	err  error
+}
+
+func (w *recordWriter) Write(p []byte) (int, error) {
+	if w.held == nil && !w.used && bytes.HasSuffix(p, []byte("\n")) {
+		w.used = true
+		w.err = w.use(p[:len(p)-1])
+		return len(p), nil
+	}
+	w.held = append(w.held, p...)
+	return len(p), nil
+}
+
+// readerTextHash is readerHash([]byte(s)) without copying s.
+func readerTextHash(s string) string {
+	h := sha256.New()
+	buf := make([]byte, min(len(s), 64<<10))
+	for len(s) > 0 {
+		n := copy(buf, s)
+		h.Write(buf[:n])
+		s = s[n:]
+	}
+	return fmt.Sprintf("sha256:%x", h.Sum(nil))
+}
+
+// digestWriter hashes all it's written but the last byte, which it holds.
+type digestWriter struct {
+	h    hash.Hash
+	last []byte
+}
+
+func (w *digestWriter) Write(p []byte) (int, error) {
+	if len(p) > 0 {
+		w.h.Write(w.last)
+		w.h.Write(p[:len(p)-1])
+		w.last = append(w.last[:0], p[len(p)-1])
+	}
+	return len(p), nil
+}
+
 func decodeReaderJSON(b []byte, v any) error {
 	d := json.NewDecoder(bytes.NewReader(b))
 	d.UseNumber()
@@ -144,7 +226,10 @@ func decodeReaderJSON(b []byte, v any) error {
 	return nil
 }
 
-func sameReaderJSON(a, b any) bool { return bytes.Equal(readerJSON(a), readerJSON(b)) }
+// sameReaderJSON reports whether a and b have the same JSON. Equal SHA-256
+// digests stand for equal bytes, as the cache's keys do: neither encoding is
+// copied out, and a saved draft's holds every source several times (#979).
+func sameReaderJSON(a, b any) bool { return readerJSONHash(a) == readerJSONHash(b) }
 
 // readerChartMessage is a drawable final model's own sentence.
 const readerChartMessage = "Checked bounded model; the full report is included in the image. This adds no proof claim."

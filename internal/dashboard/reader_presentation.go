@@ -1,7 +1,7 @@
 package dashboard
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
 	"fmt"
 	"html/template"
 	"strings"
@@ -181,10 +181,18 @@ func comparisonUnavailable(c *statechart.Comparison) string {
 // In particular, a name containing < or & must not appear as a JSON escape.
 func readerRecord(v any) string {
 	var b strings.Builder
-	e := json.NewEncoder(&b)
-	e.SetEscapeHTML(false)
-	e.SetIndent("", "  ")
-	_ = e.Encode(v)
+	// These are the options json.Indent lays a value out with, into a buffer
+	// twice its size. A record can hold every source of a draft several
+	// times, so it's laid out straight into b instead, from the compact
+	// encoding where the encoder wrote it (#979).
+	err := withJSON(v, false, func(compact []byte) error {
+		return jsontext.NewEncoder(&b, jsontext.Multiline(true), jsontext.WithIndent("  "),
+			jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true),
+			jsontext.PreserveRawStrings(true)).WriteValue(compact)
+	})
+	if err != nil {
+		return ""
+	}
 	return strings.TrimSuffix(b.String(), "\n")
 }
 
@@ -197,7 +205,7 @@ func (d readerDetails) fingerprint() string {
 	return readerHash(readerJSON(struct {
 		Notes        []string
 		RecordSHA256 string
-	}{d.Notes, readerHash([]byte(d.Record))}))
+	}{d.Notes, readerTextHash(d.Record)}))
 }
 
 type readerComparisonPresentation struct {

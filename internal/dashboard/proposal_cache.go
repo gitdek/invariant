@@ -1,7 +1,7 @@
 package dashboard
 
 import (
-	"encoding/json"
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -26,9 +26,13 @@ type proposalCache struct {
 type proposalEntry struct {
 	directory  string
 	storageKey string // retained sources can outlive their generated presentations
-	record     []byte
-	page       readerPage
-	saved      string // successful destination; an empty or failed save stays retryable
+	// record is the detached evidence the cache file holds. Only writing that
+	// file reads it, so it is let go once the file is written, or at once
+	// with no cache: kept, it held every source of a saved draft again for
+	// the server's life (#979). A failed write keeps it for the retry.
+	record []byte
+	page   readerPage
+	saved  string // successful destination; an empty or failed save stays retryable
 }
 
 type proposalKind[T any] struct {
@@ -43,12 +47,12 @@ func (s *Server) proposalCacheWork() (uint64, uint64, uint64) {
 	return s.proposals.comparisonBuilds, s.proposals.previewBuilds, s.proposals.writeAttempts
 }
 
-func (c proposalKind[T]) inputKey(record []byte) string {
-	// Bind the exact detached bytes without parsing and copying a potentially
-	// large evidence record again for each in-memory lookup.
+// inputKey is made from the hash of the exact detached record bytes, so an
+// in-memory lookup neither parses nor copies a potentially large record.
+func (c proposalKind[T]) inputKey(recordSHA256 string) string {
 	return readerHash(readerJSON(struct {
 		Kind, Format, Template, RecordSHA256 string
-	}{c.directory, c.format, c.template, readerHash(record)}))
+	}{c.directory, c.format, c.template, recordSHA256}))
 }
 
 // The caller holds proposals.mu for all builds and entry operations.
@@ -76,22 +80,35 @@ func (s *Server) installProposal(input string, entry *proposalEntry) {
 }
 
 func (s *Server) saveProposal(entry *proposalEntry) error {
-	if s.Cache == "" {
+	if s.Cache == "" || entry.saved == s.proposalFile(entry) {
+		entry.record = nil
 		return nil
 	}
+	if entry.record == nil {
+		// Only a written file lets its record go, so this can't happen;
+		// writing nothing would replace good evidence with an empty file.
+		return fmt.Errorf("keeping %s evidence: its record was let go before it was written", entry.directory)
+	}
+	return s.writeProposal(entry, entry.record)
+}
+
+func (s *Server) proposalFile(entry *proposalEntry) string {
 	key := strings.TrimPrefix(entry.page.presentation.Fingerprint, "sha256:")
 	if entry.storageKey != "" {
 		key = entry.storageKey
 	}
-	file := filepath.Join(s.Cache, entry.directory, key+".json")
-	if entry.saved == file {
-		return nil
-	}
+	return filepath.Join(s.Cache, entry.directory, key+".json")
+}
+
+// writeProposal writes record to entry's cache file. Once it's written,
+// entry keeps no record.
+func (s *Server) writeProposal(entry *proposalEntry, record []byte) error {
+	file := s.proposalFile(entry)
 	s.proposals.writeAttempts++
 	err := os.MkdirAll(filepath.Dir(file), 0o755)
 	if err == nil {
 		defer os.Remove(file + ".tmp")
-		err = os.WriteFile(file+".tmp", entry.record, 0o600)
+		err = os.WriteFile(file+".tmp", record, 0o600)
 	}
 	if err == nil {
 		err = os.Rename(file+".tmp", file)
@@ -100,27 +117,66 @@ func (s *Server) saveProposal(entry *proposalEntry) error {
 		s.logf("keeping %s evidence: %v", entry.directory, err)
 		return err
 	}
-	entry.saved = file
+	entry.saved, entry.record = file, nil
 	return nil
 }
 
 func (c proposalKind[T]) keepLocked(s *Server, e T) (*proposalEntry, error) {
-	record, err := json.Marshal(e)
+	// A record can hold every source of a draft several times over, so it's
+	// hashed and, for a page not yet built, decoded where the encoder wrote
+	// it, and isn't held while the page is built (#979).
+	var sum string
+	var detached *T
+	err := withRecord(e, func(record []byte) error {
+		sum = readerHash(record)
+		if s.proposals.entries[c.inputKey(sum)] != nil {
+			return nil
+		}
+		detached = new(T)
+		return decodeReaderJSON(record, detached)
+	})
 	if err != nil {
 		return nil, err
 	}
-	input := c.inputKey(record)
-	entry := s.proposals.entries[input]
-	if entry == nil {
-		var detached T
-		if err := decodeReaderJSON(record, &detached); err != nil {
+	input := c.inputKey(sum)
+	if entry := s.proposals.entries[input]; entry != nil {
+		s.saveProposal(entry)
+		return entry, nil
+	}
+	shareSources(detached)
+	entry := &proposalEntry{directory: c.directory, page: c.build(s, *detached)}
+	if s.Cache != "" {
+		// The cache file holds the same record, encoded again, as its hash
+		// checks. It's written from where the encoder wrote it, and copied
+		// only to retry a write that failed.
+		err := withRecord(e, func(record []byte) error {
+			if readerHash(record) != sum {
+				return fmt.Errorf("its evidence changed while its page was built")
+			}
+			if s.writeProposal(entry, record) != nil {
+				entry.record = bytes.Clone(record)
+			}
+			return nil
+		})
+		if err != nil {
 			return nil, err
 		}
-		entry = &proposalEntry{directory: c.directory, record: record, page: c.build(s, detached)}
-		s.installProposal(input, entry)
 	}
-	s.saveProposal(entry)
+	s.installProposal(input, entry)
 	return entry, nil
+}
+
+// shareSources points a decoded record's equal source texts at one string:
+// its proposal holds each text up to four times.
+func shareSources(e any) {
+	switch e := e.(type) {
+	case *comparisonEvidence:
+		e.Proposal.ShareSources()
+	case *previewEvidence:
+		if e.Option.Preview != nil {
+			e.Option.Preview.Model.ShareSources()
+		}
+	}
 }
 
 func (c proposalKind[T]) keep(s *Server, e T) *ReaderPresentation {
@@ -150,8 +206,9 @@ func (c proposalKind[T]) restore(s *Server, expected T, old *ReaderPresentation,
 			if err == nil && decodeReaderJSON(record, &saved) == nil && sameReaderJSON(c.withProblem(saved, ""), expected) {
 				page := c.build(s, saved)
 				if page.presentation == *old {
-					record = readerJSON(saved)
-					s.installProposal(c.inputKey(record), &proposalEntry{directory: c.directory, record: record, page: page, saved: file})
+					// The file already holds this evidence, so the entry
+					// keeps no record of it (#979).
+					s.installProposal(c.inputKey(readerJSONHash(saved)), &proposalEntry{directory: c.directory, page: page, saved: file})
 					p := page.presentation
 					return &p
 				}

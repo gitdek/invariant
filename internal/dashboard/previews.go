@@ -101,7 +101,7 @@ func makePreview(e previewEvidence) readerPage {
 	poster, still := e.posters(status)
 	p := ReaderPresentation{Status: status, Message: message, Format: previewFormat}
 	view := previewView(e)
-	evidence := readerHash(readerJSON(e))
+	evidence := readerJSONHash(e)
 	details := readerDetails{Record: readerRecord(e.Option.Preview)}
 	var bugPanels template.HTML
 	if svg != "" {

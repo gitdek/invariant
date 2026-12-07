@@ -516,6 +516,14 @@ func proposalHasEvidenceReferences(p *Proposal) bool {
 }
 
 func (r *Result) ResolveEvidence(read func(string) ([]byte, error)) error {
+	if err := r.resolveEvidence(read); err != nil {
+		return err
+	}
+	r.shareSources()
+	return nil
+}
+
+func (r *Result) resolveEvidence(read func(string) ([]byte, error)) error {
 	if r.BaselineSources == nil && !proposalHasEvidenceReferences(r.Proposal) {
 		return nil
 	}
@@ -582,7 +590,6 @@ func (r *Result) ResolveEvidence(read func(string) ([]byte, error)) error {
 		if err != nil {
 			return err
 		}
-		canonical, _ := json.Marshal(s)
 		if s.Chart == nil {
 			return fmt.Errorf("candidate companion identity differs")
 		}
@@ -598,8 +605,7 @@ func (r *Result) ResolveEvidence(read func(string) ([]byte, error)) error {
 		}
 		want := p.comparisonSnapshot()
 		want.Chart = s.Chart
-		a, _ := json.Marshal(want)
-		if !bytes.Equal(a, canonical) {
+		if !sameSnapshotJSON(&want, &s) {
 			return fmt.Errorf("candidate companion sources differ")
 		}
 		reader.Chart, reader.CandidateRef = s.Chart, nil
@@ -638,6 +644,85 @@ func (r *Result) ResolveEvidence(read func(string) ([]byte, error)) error {
 		return err
 	}
 	return p.ValidateReader()
+}
+
+// shareSources points equal source texts at one string (#979). Resolving
+// saved evidence decodes a companion once for the proposal and again for its
+// comparison, and a draft often keeps the same text on both sides of a
+// comparison and in each alternative. A string can't change, so sharing one
+// changes nothing else; each copy only cost memory.
+func (r *Result) shareSources() {
+	texts := sourceTexts{}
+	if r.CheckContext != nil {
+		texts.snapshot(r.CheckContext.Baseline)
+	}
+	texts.proposal(r.Proposal)
+}
+
+// ShareSources points the proposal's equal source texts at one string, as
+// ResolveEvidence does for a resolved result.
+func (p *Proposal) ShareSources() { sourceTexts{}.proposal(p) }
+
+// sourceTexts holds the first of each source text seen, by its contents.
+type sourceTexts map[string]string
+
+func (t sourceTexts) text(s *string) {
+	// Short texts cost more to look up than they could save.
+	if len(*s) < 4<<10 {
+		return
+	}
+	if first, ok := t[*s]; ok {
+		*s = first
+	} else {
+		t[*s] = *s
+	}
+}
+
+func (t sourceTexts) includes(m map[string]string) {
+	for name, text := range m {
+		t.text(&text)
+		m[name] = text
+	}
+}
+
+func (t sourceTexts) snapshot(s *statechart.ComparisonSnapshot) {
+	if s != nil {
+		t.text(&s.Model)
+		t.text(&s.View)
+		t.includes(s.Includes)
+	}
+}
+
+func (t sourceTexts) reader(r *Reader) {
+	if r != nil && r.Comparison != nil {
+		t.snapshot(&r.Comparison.Baseline)
+		t.snapshot(&r.Comparison.Candidate)
+	}
+}
+
+func (t sourceTexts) proposal(p *Proposal) {
+	if p == nil {
+		return
+	}
+	t.text(&p.ModuleText)
+	t.text(&p.View)
+	t.includes(p.Includes)
+	t.snapshot(p.Baseline)
+	t.reader(p.Reader)
+	if p.Target != nil && p.Target.Baseline != nil {
+		c := p.Target.Baseline
+		t.text(&c.ModuleText)
+		t.text(&c.View)
+		t.includes(c.Includes)
+		t.reader(c.Reader)
+	}
+	for _, f := range p.Forks {
+		for _, o := range f.Options {
+			if o.Preview != nil {
+				t.proposal(o.Preview.Model)
+			}
+		}
+	}
 }
 
 // A project's reader keeps its original comparison reference format. Bounded
@@ -765,15 +850,11 @@ func (p *Proposal) ValidateReader() error {
 		if err != nil {
 			return err
 		}
-		got, err := json.Marshal(c)
+		same, err := statechart.SameComparisonJSON(c, comparison)
 		if err != nil {
 			return err
 		}
-		want, err := json.Marshal(comparison)
-		if err != nil {
-			return err
-		}
-		if !bytes.Equal(got, want) {
+		if !same {
 			return fmt.Errorf("comparison candidate or retained evidence is stale; check against the captured baseline again")
 		}
 	}

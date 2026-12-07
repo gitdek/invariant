@@ -36,16 +36,49 @@ func detachedSnapshot(s *statechart.ComparisonSnapshot) *statechart.ComparisonSn
 	if s == nil {
 		return nil
 	}
-	b, _ := json.Marshal(s)
+	// Source texts can't change, so valid UTF-8 ones are shared rather than
+	// copied through JSON, as a checked comparison shares them (#979). Other
+	// text still goes through JSON, which replaces what isn't UTF-8.
 	var out statechart.ComparisonSnapshot
-	d := json.NewDecoder(bytes.NewReader(b))
-	d.UseNumber()
-	_ = d.Decode(&out)
+	bare := *s
+	bare.Model, bare.View, bare.Includes = "", "", nil
+	if s.ValidSources() && decodeSnapshot(bare, &out) == nil {
+		out.Model, out.View, out.Includes = s.Model, s.View, maps.Clone(s.Includes)
+	} else {
+		out = statechart.ComparisonSnapshot{}
+		_ = decodeSnapshot(*s, &out)
+	}
 	// As in a checked comparison, no includes and an empty set are one source.
 	if out.Includes == nil {
 		out.Includes = map[string]string{}
 	}
 	return &out
+}
+
+func decodeSnapshot(s statechart.ComparisonSnapshot, out *statechart.ComparisonSnapshot) error {
+	b, err := json.Marshal(s)
+	if err != nil {
+		return err
+	}
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.UseNumber()
+	return d.Decode(out)
+}
+
+// sameSnapshotJSON reports whether two snapshots have the same JSON. It
+// encodes their source texts only when they aren't valid UTF-8, which JSON
+// doesn't encode one to one (#979).
+func sameSnapshotJSON(a, b *statechart.ComparisonSnapshot) bool {
+	if a.ValidSources() && b.ValidSources() {
+		if !statechart.SameSources(a, b) {
+			return false
+		}
+		x, y := a.WithoutSources(), b.WithoutSources()
+		a, b = &x, &y
+	}
+	x, _ := json.Marshal(a)
+	y, _ := json.Marshal(b)
+	return bytes.Equal(x, y)
 }
 
 // CapturedCurrent is the project an amendment changes: the ratification an
@@ -285,9 +318,7 @@ func validateComparisonBaseline(d *statechart.Comparison, baseline *statechart.C
 		expected.View = got.View
 	}
 	expected.Chart, expected.Limitation, got.Chart, got.Limitation = nil, nil, nil, nil
-	a, _ := json.Marshal(expected)
-	b, _ := json.Marshal(got)
-	if !bytes.Equal(a, b) {
+	if !sameSnapshotJSON(expected, got) {
 		return fmt.Errorf("comparison baseline is stale: expected %s; retain its captured model, includes, view and lock and check again", expected.Name)
 	}
 	return nil

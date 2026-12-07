@@ -274,9 +274,12 @@ func (s *Server) keepSavedDraft(e savedDraftEvidence, result *formalize.Result, 
 	page.factory = e.Comment.User.Login
 	d.Reader = &page.presentation
 	d.Download = strings.TrimSuffix(d.Reader.Page, ".html") + ".json"
-	record, err := json.Marshal(e)
-	if err != nil {
-		return nil, err
+	// A record read back from the cache is already there to keep (#979).
+	var record []byte
+	if saved == "" {
+		if record, err = json.Marshal(e); err != nil {
+			return nil, err
+		}
 	}
 	storage := &proposalEntry{directory: "saved-drafts", storageKey: strings.TrimPrefix(readerHash([]byte(d.Locator)), "sha256:"), record: record, page: page, saved: saved}
 	if err := s.saveProposal(storage); err != nil {

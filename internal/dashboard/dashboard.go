@@ -10,6 +10,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -2179,6 +2180,11 @@ func (s *Server) logf(format string, args ...any) {
 	}
 }
 
+// gunzip unzips b into a buffer of the size its trailer gives, rather than
+// one that doubles past it with a copy at each step: a stored state can hold
+// every source of a draft several times (#979). The size is only a hint. A
+// larger one than DEFLATE can expand b to is ignored, and a wrong one costs
+// only the growth.
 func gunzip(b []byte) ([]byte, error) {
 	r, err := gzip.NewReader(bytes.NewReader(b))
 	if err != nil {
@@ -2186,6 +2192,11 @@ func gunzip(b []byte) ([]byte, error) {
 	}
 	defer r.Close()
 	var out bytes.Buffer
+	if n := len(b); n >= 18 {
+		if size := int64(binary.LittleEndian.Uint32(b[n-4:])); size <= 1032*int64(n) {
+			out.Grow(int(size) + bytes.MinRead)
+		}
+	}
 	_, err = out.ReadFrom(r)
 	return out.Bytes(), err
 }

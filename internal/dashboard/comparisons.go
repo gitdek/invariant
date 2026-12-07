@@ -112,7 +112,7 @@ func makeComparison(e comparisonEvidence) readerPage {
 	poster, still := e.posters(status)
 	p := ReaderPresentation{Status: status, Message: message, Format: comparisonFormat}
 	view := proposalView(e)
-	evidence := readerHash(readerJSON(e))
+	evidence := readerJSONHash(e)
 	details := proposalDetails(e)
 	var bugPanels template.HTML
 	if svg != "" {

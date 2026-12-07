@@ -82,6 +82,36 @@ class Runner:
     def interrupted(self, phase, message):
         self.emit("interrupted", phase=phase, message=message)
 
+    @staticmethod
+    def oom_kills():
+        """The container's count of processes the kernel killed for memory."""
+        try:
+            with open("/sys/fs/cgroup/memory.events", encoding="ascii") as events:
+                for line in events:
+                    key, _, value = line.partition(" ")
+                    if key == "oom_kill":
+                        return int(value)
+        except (OSError, ValueError):
+            pass
+        return None
+
+    def killed(self, phase, program, number, oom_before, **fields):
+        # The runner signals a process only past a deadline or once it is
+        # stopped itself, so another sent this one. In a container that is
+        # the kernel, which sends SIGKILL when the container's processes
+        # reach its memory limit: a kill, not an interruption (#979).
+        try:
+            name = signal.Signals(number).name
+        except ValueError:
+            name = ""
+        after = self.oom_kills()
+        self.emit(
+            "killed", phase=phase, program=os.path.basename(program), signal=number, signal_name=name,
+            memory_limit=self.config.get("memory_limit") or "",
+            out_of_memory=oom_before is not None and after is not None and after > oom_before,
+            **fields,
+        )
+
     def signal(self, number, _frame):
         # A handler may interrupt this thread while it holds an output or
         # state lock. Defer all locking and reporting to normal execution.
@@ -94,12 +124,13 @@ class Runner:
         except ProcessLookupError:
             pass
 
-    def command(self, args, phase, cwd=None, limit=None, capture=False, on_line=None, display=True, convert_package=None):
+    def command(self, args, phase, cwd=None, limit=None, capture=False, on_line=None, display=True, convert_package=None, kill_fields=None):
         """Stream and reap a whole process group within its remaining budget."""
         end = min(self.deadline, limit if limit is not None else self.deadline)
         if self.stop_signal or time.monotonic() >= end:
             self.expired(phase)
-            return dict(code=None, timed_out=True, output="")
+            return dict(code=None, timed_out=True, killed=0, output="")
+        oom_before = self.oom_kills()
         processes = []
         converter = None
         try:
@@ -140,7 +171,7 @@ class Runner:
                     if stream:
                         stream.close()
             self.problem(phase, "Could not start %s: %s" % (args[0], error))
-            return dict(code=None, timed_out=False, output="")
+            return dict(code=None, timed_out=False, killed=0, output="")
         with self.state_lock:
             self.active.update(processes)
         stdout = converter.stdout if converter else process.stdout
@@ -215,6 +246,7 @@ class Runner:
                 code = process.wait(timeout=0.1)
             except subprocess.TimeoutExpired:
                 code = None
+            killed = 0
             if converter:
                 try:
                     conversion_code = converter.wait(timeout=0.1)
@@ -222,15 +254,20 @@ class Runner:
                     self.kill(converter)
                     conversion_code = None
                 if conversion_code != 0 and not timed_out and not self.stop_signal:
-                    self.interrupted(phase, "Go test event conversion did not complete")
+                    if conversion_code is not None and conversion_code < 0:
+                        killed = -conversion_code
+                        self.killed(phase, "test2json", killed, oom_before, **(kill_fields or {}))
+                    else:
+                        self.interrupted(phase, "Go test event conversion did not complete")
                     if code == 0:
                         code = 1
             for stream, data in pending.items():
                 if data:
                     line(stream, data)
             if code is not None and code < 0 and not timed_out and not self.stop_signal:
-                self.interrupted(phase, "%s was interrupted by signal %d" % (args[0], -code))
-            return dict(code=code, timed_out=timed_out, output="".join(collected))
+                killed = -code
+                self.killed(phase, args[0], killed, oom_before, **(kill_fields or {}))
+            return dict(code=code, timed_out=timed_out, killed=killed, output="".join(collected))
         finally:
             selector.close()
             stdout.close()
@@ -574,11 +611,21 @@ class Runner:
              "-test.v=test2json", "-test.run=^" + re.escape(name) + "$", "-test.timeout=%.6fs" % remaining],
             phase, cwd=package["Dir"], limit=limit, on_line=event,
             convert_package=package["ImportPath"],
+            kill_fields=dict(package=package["ImportPath"], name=name, shard=shard),
         )
         with self.state_lock:
             status = self.results[(phase, package["ImportPath"], name)]["status"]
         passed = outcome["code"] == 0 and not outcome["timed_out"] and status in ("passed", "skipped")
-        if not passed:
+        if outcome["killed"]:
+            # Its killed record says what ended it, and the test and any
+            # subtest it was running were killed, not left unfinished (#979).
+            with self.state_lock:
+                running = sorted(row["name"] for (p, path, _), row in self.results.items()
+                                 if p == phase and path == package["ImportPath"] and row["status"] in ("running", "not_run")
+                                 and (row["name"] == name or row["name"].startswith(name + "/")))
+            for test_name in running:
+                self.record(package, test_name, phase, "killed", shard)
+        elif not passed:
             detail = "timeout" if outcome["timed_out"] else "failed or unfinished"
             self.problem(phase, "%s %s/%s %s" % ("Shard %d" % shard if shard else "Acceptance", package["ImportPath"], name, detail), package=package["ImportPath"], name=name, shard=shard, status="timeout" if outcome["timed_out"] else "failed")
         return passed
