@@ -646,14 +646,15 @@ func reader603Compare(t *testing.T, tc toolchain.Toolchain, req formalize.Reques
 // fakeBuilder writes a Go package into the ratified project, the way
 // synthesis would, and reports the gate result it's told to.
 type fakeBuilder struct {
-	pass    bool
-	stop    bool   // the agent stops before it finishes
-	crash   bool   // the factory itself stops partway through the build
-	review  string // what a second agent says of the driver, if it read one
-	account string // what the building agent says when it's done
-	runs    []bool // the agent's gate runs, when not just the final one
-	built   []string
-	amended []bool
+	pass          bool
+	stop          bool   // the agent stops before it finishes
+	crash         bool   // the factory itself stops partway through the build
+	review        string // what a second agent says of the driver, if it read one
+	reviewProblem bool   // the completed review reports a problem
+	account       string // what the building agent says when it's done
+	runs          []bool // the agent's gate runs, when not just the final one
+	built         []string
+	amended       []bool
 }
 
 func (b *fakeBuilder) Build(_ context.Context, dir, out string, amend bool) (*synth.Result, error) {
@@ -695,7 +696,7 @@ func (b *fakeBuilder) Build(_ context.Context, dir, out string, amend bool) (*sy
 		}
 	}
 	if b.review != "" && b.pass {
-		res.Review = &synth.Review{Usage: synth.Usage{CostUSD: 0.05}, Text: b.review}
+		res.Review = &synth.Review{Approved: !b.reviewProblem, Usage: synth.Usage{CostUSD: 0.05, Outcome: "success"}, Text: b.review}
 	}
 	return res, nil
 }

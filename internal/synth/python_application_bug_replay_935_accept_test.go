@@ -40,7 +40,7 @@ func (r pa935Reviewer) Run(_ context.Context, job Job) (Usage, error) {
 			r.t.Errorf("review omits %q", want)
 		}
 	}
-	return Usage{Outcome: "success", Summary: "Read the actual replay bindings."}, nil
+	return Usage{Outcome: "success", Summary: `{"approved":true,"text":"Read the actual replay bindings."}`}, nil
 }
 
 func TestPythonApplicationReplayGuidance935(t *testing.T) {
