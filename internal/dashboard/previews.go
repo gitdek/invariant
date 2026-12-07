@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/gitdek/invariant/internal/formalize"
+	"github.com/gitdek/invariant/internal/project"
 	"github.com/gitdek/invariant/internal/statechart"
 )
 
@@ -44,8 +45,15 @@ func (e previewEvidence) checked() (status, message, svg string) {
 		return "invalid_preview", fmt.Sprintf("%s/%s: %v", e.Fork, e.Option.ID, err), ""
 	}
 	v := e.Option.Preview
+	if err := v.Receipt.ValidateReaderBugs(project.Lock{Bounds: v.Model.Bounds, Statements: v.Model.Statements}, []byte(v.Model.View)); err != nil {
+		return "invalid_preview", err.Error(), ""
+	}
 	if l := v.Model.Reader.Limitation; l != nil {
-		return "too_large", readerLimitMessage(l), ""
+		svg, err := l.SVG()
+		if err != nil {
+			return "reader_render", err.Error(), ""
+		}
+		return "too_large", readerLimitMessage(l), svg
 	}
 	svg, err := v.Model.Reader.Chart.SVG()
 	if err != nil {
@@ -60,7 +68,7 @@ const previewHTML = `<!doctype html>
 <div class="hero">{{template "hero" .View}}<p class="lede">{{.Evidence.Question}}</p><p class="lede"><b>{{.Evidence.Option.ID}}:</b> {{.Evidence.Option.Says}}</p><p class="lede" data-reader-reason>{{.Presentation.Message}}</p>{{template "reader-details" .Details}}{{template "links" .View}}</div>
 <div class="chart">{{if .Posters}}<picture><source media="(prefers-reduced-motion: reduce)" srcset="{{.Posters.Still}}"><img class="poster" src="{{.Posters.Animated}}" alt="Checked state chart for alternative {{.Evidence.Fork}}/{{.Evidence.Option.ID}}"></picture>
 {{if .Presentation.SVG}}<p><a href="{{.Presentation.SVG}}">Open the complete evidence image, with the full report</a></p>{{end}}{{else if .Presentation.SVG}}<p><a href="{{.Presentation.SVG}}">Open standalone SVG at full size</a></p><img src="{{.Presentation.SVG}}" alt="Checked alternative and complete report for {{.Evidence.Fork}}/{{.Evidence.Option.ID}}">{{end}}</div>
-{{with .Evidence.Option.Preview}}{{if .Choices}}<section><h2>Previously authorized choices</h2><ul class="bounds">{{range $fork, $option := .Choices}}<li class="bound"><b>{{$fork}}</b> <span>= {{$option}}</span></li>{{end}}</ul></section>{{end}}
+{{.BugPanels}}{{with .Evidence.Option.Preview}}{{if .Choices}}<section><h2>Previously authorized choices</h2><ul class="bounds">{{range $fork, $option := .Choices}}<li class="bound"><b>{{$fork}}</b> <span>= {{$option}}</span></li>{{end}}</ul></section>{{end}}
 {{with .Model}}<section><h2>Candidate rules</h2><p class="note">Not ratified: these are what this alternative would pin.</p>{{template "rules" $.View}}</section>
 <section><h2>{{if or (eq $.Presentation.Status "chart") (eq $.Presentation.Status "too_large")}}Checked bounds{{else}}Candidate bounds (unvalidated){{end}}</h2>{{template "bounds" $.View}}</section>{{end}}{{end}}
 <p class="meta">Presentation: <code>{{.Presentation.Fingerprint}}</code><br>Format: {{.Presentation.Format}}</p>
@@ -95,13 +103,22 @@ func makePreview(e previewEvidence) readerPage {
 	view := previewView(e)
 	evidence := readerHash(readerJSON(e))
 	details := readerDetails{Record: readerRecord(e.Option.Preview)}
+	var bugPanels template.HTML
+	if svg != "" {
+		bugPanels = proposalBugPanels(e.Option.Preview.Model)
+	}
+	identityTemplate := previewHTML
+	if bugPanels == "" {
+		identityTemplate = strings.Replace(identityTemplate, "{{.BugPanels}}", "", 1)
+	}
 	key := readerHash(readerJSON(struct {
 		EvidenceSHA256                 string
 		Status, Message, SVG, Template string
 		Poster, Still                  string `json:",omitempty"`
 		View                           evidenceView
 		Details                        string
-	}{evidence, status, message, svg, previewHTML, poster, still, view, details.fingerprint()}))
+		BugPanels                      string `json:",omitempty"`
+	}{evidence, status, message, svg, identityTemplate, poster, still, view, details.fingerprint(), string(bugPanels)}))
 	p.Fingerprint = key
 	base := "/reader/" + strings.TrimPrefix(key, "sha256:")
 	p.Page = base + ".html"
@@ -119,8 +136,9 @@ func makePreview(e previewEvidence) readerPage {
 		Posters      *PosterLinks
 		Details      readerDetails
 		View         evidenceView
-	}{e, p, posters, details, view})
-	return readerPage{repo: e.Repo, presentation: p, posters: posters, html: b.Bytes(), svg: []byte(svg), poster: []byte(poster), still: []byte(still)}
+		BugPanels    template.HTML
+	}{e, p, posters, details, view, bugPanels})
+	return boundedBugPage(readerPage{repo: e.Repo, presentation: p, posters: posters, html: b.Bytes(), svg: []byte(svg), poster: []byte(poster), still: []byte(still)}, bugPanels != "")
 }
 
 func (s *Server) previewFile(key string) string {

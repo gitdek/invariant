@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -29,6 +30,18 @@ type GraphDumper interface {
 // state. The caller supplies the same immutable module snapshot used to dump
 // graph. Replay output supplies only the matrix; it never replaces that graph.
 func EvaluateRules(ctx context.Context, runner GraphDumper, dir string, graph tlc.GraphResult, lock project.Lock) (matrix map[string]map[string]bool, err error) {
+	return evaluateRules(ctx, runner, dir, graph, lock, "", nil, nil)
+}
+
+func plantedField(invariants []string) string {
+	name := "InvariantReaderPlantedAction"
+	for slices.Contains(invariants, name) {
+		name += "X"
+	}
+	return name
+}
+
+func evaluateRules(ctx context.Context, runner GraphDumper, dir string, graph tlc.GraphResult, lock project.Lock, bug string, next map[string]string, replayBytes *int) (matrix map[string]map[string]bool, err error) {
 	defer func() {
 		if cause := context.Cause(ctx); cause != nil {
 			matrix, err = nil, cause
@@ -47,6 +60,10 @@ func EvaluateRules(ctx context.Context, runner GraphDumper, dir string, graph tl
 	}
 	if err := workLimit(Input{Graph: graph, Lock: lock}, nil, invariants); err != nil {
 		return nil, err
+	}
+	actionField := plantedField(invariants)
+	if bug != "" {
+		invariants = append(invariants, actionField)
 	}
 	src, err := os.ReadFile(filepath.Join(dir, graph.Module+".tla"))
 	if err != nil {
@@ -143,7 +160,14 @@ func EvaluateRules(ctx context.Context, runner GraphDumper, dir string, graph tl
 		alias := fresh(fmt.Sprintf("Value%d", i))
 		modelValues[name] = alias
 		aliases = append(aliases, alias)
-		cfg.Constants[alias] = name
+		if bug == "" {
+			cfg.Constants[alias] = name
+		} else {
+			if cfg.Later == nil {
+				cfg.Later = map[string]string{}
+			}
+			cfg.Later[alias] = name
+		}
 	}
 	allVars := append(slices.Clone(variables), idVar, rulesVar)
 	tuple := "<<" + strings.Join(allVars, ", ") + ">>"
@@ -165,7 +189,20 @@ func EvaluateRules(ctx context.Context, runner GraphDumper, dir string, graph tl
 				value := oneLine(replaceModelValues(states[id].Values[name], func(name string) string { return modelValues[name] }))
 				fmt.Fprintf(&b, "       /\\ %s = (%s)\n", name, value)
 			}
-			fmt.Fprintf(&b, "       /\\ %s = [%s]\n", rulesVar, strings.Join(fields, ", "))
+			row := slices.Clone(fields)
+			if bug != "" {
+				expression := "FALSE"
+				if target, ok := next[id]; ok {
+					parts := []string{bug}
+					for _, name := range variables {
+						value := oneLine(replaceModelValues(states[target].Values[name], func(name string) string { return modelValues[name] }))
+						parts = append(parts, name+"' = ("+value+")")
+					}
+					expression = "ENABLED (" + strings.Join(parts, " /\\ ") + ")"
+				}
+				row[len(row)-1] = actionField + " |-> (" + expression + ")"
+			}
+			fmt.Fprintf(&b, "       /\\ %s = [%s]\n", rulesVar, strings.Join(row, ", "))
 		}
 		fmt.Fprintf(&b, "%s == UNCHANGED %s\n%s == %s /\\ [][%s]_%s\n====\n", stay, tuple, spec, init, stay, tuple)
 		return b.String()
@@ -178,12 +215,19 @@ func EvaluateRules(ctx context.Context, runner GraphDumper, dir string, graph tl
 	for name, value := range cfg.Constants {
 		configBytes += len("CONSTANT " + name + " = " + value + "\n")
 	}
+	for name, value := range cfg.Later {
+		configBytes += len("CONSTANT " + name + " = " + value + "\n")
+	}
 	total := 0
 	for start := 0; start < len(ids); start += batchSize {
 		if err := context.Cause(ctx); err != nil {
 			return nil, err
 		}
 		total += len(generate(ids[start:min(start+batchSize, len(ids))])) + configBytes
+	}
+	if replayBytes != nil {
+		*replayBytes += total
+		total = *replayBytes
 	}
 	if total > MaxReplayBytes {
 		return nil, sizeRefusal(graphSource(graph), len(states), nil, "evidence_volume", "replay_bytes", "replay_modules_and_configurations", "projection", "bytes", total, MaxReplayBytes)
@@ -213,7 +257,7 @@ func EvaluateRules(ctx context.Context, runner GraphDumper, dir string, graph tl
 		if _, err := validateGraph(ctx, *got); err != nil {
 			return nil, err
 		}
-		if got.Module != replay || got.Config.Specification != spec || !maps.Equal(got.Config.Constants, cfg.Constants) ||
+		if got.Module != replay || got.Config.Specification != spec || !maps.Equal(got.Config.Constants, cfg.Constants) || !maps.Equal(got.Config.Later, cfg.Later) ||
 			len(got.Config.Invariants) != 0 || len(got.Config.Properties) != 0 || got.Tool != graph.Tool || got.Run.Version != graph.Run.Version {
 			return nil, refuse("invalid_evidence", "invariant replay configuration or tool provenance differs")
 		}
@@ -267,6 +311,77 @@ func replayFile(dir string) (*os.File, error) {
 		}
 		return f, err
 	}
+}
+
+// EvaluateBugs replays fixed snapshots, never the bug search. Every snapshot is
+// an initial with an unchanged successor in this private evaluation graph;
+// neither its membership nor its counts enter the correct model's chart.
+func EvaluateBugs(ctx context.Context, runner GraphDumper, dir string, source Source, lock project.Lock, checks []BugCheck) []BugCheck {
+	out := slices.Clone(checks)
+	_, invariants := bugStatements(lock)
+	actionField := plantedField(invariants)
+	states, cells, inputBytes, replayBytes := 0, 0, 0, 0
+	for i := range out {
+		b := &out[i]
+		b.Invariants, b.Planted, b.LoopPlanted = nil, nil, false
+		if !b.Caught || b.Trace == nil || len(b.Trace.States) == 0 {
+			continue
+		}
+		if err := bugTraceError(*b, lock, source); err != nil {
+			continue
+		}
+		n := len(b.Trace.States)
+		encoded, _ := json.Marshal(b)
+		states += n
+		cells += n * (len(invariants) + 1)
+		inputBytes += len(encoded)
+		if n > MaxStates || states > MaxConcreteStates || cells > MaxInvariantCells || inputBytes > MaxInputBytes {
+			b.Code, b.Message = "work_limit", fmt.Sprintf("Independent counterexample evaluation exceeds reader work limits: %d trace states (drawing limit %d), %d total states, %d cells, %d input bytes.", n, MaxStates, states, cells, inputBytes)
+			continue
+		}
+		cfg := tlc.Config{Constants: maps.Clone(lock.Bounds)}
+		for _, s := range lock.Statements {
+			if s.Kind == project.Spec {
+				cfg.Specification = s.Name
+			}
+		}
+		g := tlc.GraphResult{Module: source.Module, Config: cfg, Tool: source.Tool,
+			Run: tlc.Result{Outcome: tlc.Passed, Version: source.TLC, Depth: 1, DistinctStates: int64(n), StatesGenerated: int64(2 * n)}, StateCount: n, StepCount: n}
+		next := map[string]string{}
+		for j, s := range b.Trace.States {
+			id := strconv.Itoa(j + 1)
+			g.Graph.States = append(g.Graph.States, tlc.GraphState{ID: id, Label: "Trace state " + id, Values: s.TLA})
+			g.Graph.Initial = append(g.Graph.Initial, id)
+			g.Graph.Steps = append(g.Graph.Steps, tlc.GraphStep{From: id, To: id, Action: "Stay"})
+			if j+1 < n {
+				next[id] = strconv.Itoa(j + 2)
+			}
+		}
+		if b.Trace.Loop > 0 {
+			next[strconv.Itoa(n)] = strconv.Itoa(b.Trace.Loop)
+		}
+		if b.Trace.Stutters {
+			next[strconv.Itoa(n)] = strconv.Itoa(n)
+		}
+		matrix, err := evaluateRules(ctx, runner, dir, g, lock, b.Name, next, &replayBytes)
+		if err != nil {
+			b.Code, b.Message = "evaluation_failed", err.Error()
+			continue
+		}
+		for j := range n {
+			row := matrix[strconv.Itoa(j+1)]
+			if row[actionField] {
+				if j+1 < n {
+					b.Planted = append(b.Planted, j+2)
+				} else {
+					b.LoopPlanted = true
+				}
+			}
+			delete(row, actionField)
+			b.Invariants = append(b.Invariants, row)
+		}
+	}
+	return out
 }
 
 var wrapped = regexp.MustCompile(`\s*\n\s*`)

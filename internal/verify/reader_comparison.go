@@ -177,6 +177,9 @@ func (r *Reader) SVG() (string, error) {
 	}
 	if r.Comparison == nil && r.ComparisonDiagnostic == nil && r.ComparisonRef == nil {
 		if r.Chart == nil {
+			if r.Limitation != nil {
+				return r.Limitation.SVG()
+			}
 			return "", nil
 		}
 		return r.Chart.SVG()
@@ -213,6 +216,13 @@ func (r *Reader) SVG() (string, error) {
 			return "", err
 		}
 		parts = append(parts, svg)
+		if len(r.Limitation.BugPaths) > 0 {
+			paths, err := statechart.BugPathsSVG(r.Limitation.BugPaths)
+			if err != nil {
+				return "", err
+			}
+			parts = append(parts, paths)
+		}
 	} else if r.Unavailable != nil {
 		svg, err := statechart.TextSVG([]string{"Final model chart unavailable: " + r.Unavailable.Message})
 		if err != nil {

@@ -54,6 +54,9 @@ func post(title, body string, m Marker, closing ...string) string {
 // clippedPost composes a post, clipping its body to GitHub's limit unless
 // the post is an indivisible checked artifact.
 func clippedPost(title, body string, m Marker, closing ...string) string {
+	if m.Kind == KindProposal || m.Kind == KindForks {
+		body = documentsNotRead(m.Proposal) + body
+	}
 	marker, by := m.encode(), byline(m)
 	end := strings.Join(closing, "")
 	compose := func(body string) string {
@@ -62,11 +65,14 @@ func clippedPost(title, body string, m Marker, closing ...string) string {
 	out := compose(strings.TrimSpace(body + end))
 	// A new modeled proposal is an indivisible checked artifact. The caller
 	// refuses publication if the complete comment cannot fit.
-	if m.Kind == KindProposal && (m.ProposalRef != nil || m.Proposal != nil && m.Proposal.Reader != nil) {
+	if m.Kind == KindProposal && (m.ProposalRef != nil || m.Proposal != nil && (m.Proposal.Reader != nil || len(m.Proposal.Mistakes) > 0)) {
 		return out
 	}
 	if m.Kind == KindForks && (m.Proposal.HasPreviews() || m.ProposalRef != nil) {
 		return out
+	}
+	if (m.Kind == KindProposal || m.Kind == KindForks) && documentsNotRead(m.Proposal) != "" {
+		return out // every omission stays visible, even for a chart-free question
 	}
 	if len(out) <= maxComment {
 		return out
@@ -196,6 +202,29 @@ func bugClassification(s project.Statement) string {
 	return " Code behavior: " + tableLiteral(s.CodeBehavior) + "."
 }
 
+// mistakeComment is indispensable decision text in ordinary and compact
+// comments alike. Every entry stays beside its own disposition, in order.
+func mistakeComment(p *formalize.Proposal) string {
+	if len(p.Mistakes) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\n**Listed mistakes:**\n\nCompare this transcription and each bug's modeled step and moment with the issue before ratifying. The check validates the record; a person checks its completeness and fidelity.\n\n")
+	b.WriteString("| Mistake in the issue's words | Bugs or reason for planting none |\n| :-- | :-- |\n")
+	for _, m := range p.Mistakes {
+		disposition := "No bug planted: " + tableLiteral(m.Reason)
+		if len(m.Bugs) > 0 {
+			var names []string
+			for _, name := range m.Bugs {
+				names = append(names, tableLiteral(name))
+			}
+			disposition = "Bugs: " + strings.Join(names, ", ")
+		}
+		fmt.Fprintf(&b, "| %s | %s |\n", tableLiteral(m.Says), disposition)
+	}
+	return b.String()
+}
+
 func proposalComment(p *formalize.Proposal, r *verify.Report, m Marker) string {
 	return proposalCommentWithEvidence(p, r, m, "")
 }
@@ -213,6 +242,7 @@ func proposalCommentWithEvidence(p *formalize.Proposal, r *verify.Report, m Mark
 		says += bugClassification(s)
 		fmt.Fprintf(&b, "| `%s` | %s | %s |\n", s.Name, s.Kind, says)
 	}
+	b.WriteString(mistakeComment(p))
 	if r != nil {
 		fmt.Fprintf(&b, "\n**Already checked** against a draft model, within %s: %s\n", bounds(p.Bounds), checked(r))
 	}
@@ -399,6 +429,7 @@ func amendmentCommentWithEvidence(p *formalize.Proposal, r *verify.Report, ch *f
 	if evidence != "" {
 		b.WriteString("\n**Complete candidate statements:**\n\n" + compactStatements(p))
 	}
+	b.WriteString(mistakeComment(p))
 	b.WriteString(readerCommentWithEvidence(p, evidence))
 	if evidence != "" {
 		b.WriteString(compactAnswers(m.Answers))

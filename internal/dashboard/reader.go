@@ -204,7 +204,7 @@ func (e readerEvidence) check(comparison *readerComparisonPresentation) (status,
 			comparison.Details.Notes = append(comparison.Details.Notes, comparisonSources(display.Comparison)...)
 		}
 	}
-	if len(e.Artifacts.JSON) == 0 || ((rr.Chart != nil || rr.Comparison != nil) && len(e.Artifacts.SVG) == 0) {
+	if len(e.Artifacts.JSON) == 0 || ((rr.Chart != nil || rr.Comparison != nil || len(rr.BugPaths()) > 0) && len(e.Artifacts.SVG) == 0) {
 		return bad("missing_artifacts", "The receipt archive is missing reader.json or reader.svg. Verify again to publish the complete evidence.")
 	}
 	var companion verify.Reader
@@ -352,6 +352,9 @@ func (e readerEvidence) check(comparison *readerComparisonPresentation) (status,
 	if e.View == nil {
 		return bad("snapshot_mismatch", "The chart's saved reader view is absent from the receipt commit.")
 	}
+	if err := r.ValidateReaderBugs(e.Lock, e.View); err != nil {
+		return bad("snapshot_mismatch", err.Error())
+	}
 	cfg := tlc.Config{Constants: e.Lock.Bounds}
 	for _, st := range e.Lock.Statements {
 		if st.Kind == project.Spec {
@@ -367,9 +370,25 @@ func (e readerEvidence) check(comparison *readerComparisonPresentation) (status,
 		return bad("snapshot_mismatch", "The reader has no matching completed model check in the receipt.")
 	}
 	if l := rr.Limitation; l != nil {
-		if (len(e.Artifacts.SVG) != 0 && rr.Comparison == nil && diagnostic == nil) || l.Validate() != nil ||
+		if (len(e.Artifacts.SVG) != 0 && rr.Comparison == nil && diagnostic == nil && len(l.BugPaths) == 0) || l.Validate() != nil ||
 			int64(l.ConcreteCount()) != r.Design.DistinctStates || !sameReaderJSON(l.Source, source) {
 			return bad("snapshot_mismatch", "The reader limitation disagrees with the receipt's completed exploration or provenance.")
+		}
+		if len(l.BugPaths) > 0 {
+			svg, err := display.SVG()
+			if err != nil {
+				return bad("reader_render", err.Error())
+			}
+			if !readerCompanionMatches(&display, e.Artifacts.SVG, diagnostic != nil) {
+				return bad("artifact_mismatch", "Archived independent paths differ from the checked reader.")
+			}
+			if comparisonMessage != "" {
+				svg, err = l.SVG()
+				if err != nil {
+					return bad("reader_render", err.Error())
+				}
+			}
+			return "too_large", readerLimitMessage(l), svg
 		}
 		return limitedComparison("too_large", readerLimitMessage(l))
 	}
@@ -587,7 +606,7 @@ const readerHTML = `<!doctype html>
 {{if and .Comparison.Message (ne .Comparison.Message .Lede)}}<section><h2>Retained proposal comparison</h2><p data-reader-reason>{{.Comparison.Message}}</p>{{template "reader-details" .Comparison.Details}}</section>{{else if .Evidence.Report}}{{with .Evidence.Report.Reader}}{{if .Comparison}}<section><h2>Retained proposal comparison</h2><p class="note">Proposal sources and independently checked final sources are identified in the folded evidence.</p></section>{{end}}{{end}}{{end}}
 <div class="chart">{{if .Posters}}<picture><source media="(prefers-reduced-motion: reduce)" srcset="{{.Posters.Still}}"><img class="poster" src="{{.Posters.Animated}}" alt="Checked reader chart for {{.Evidence.Manifest.Name}}"></picture>
 <p><a href="{{.Presentation.SVG}}">Open the complete evidence image, with the full report</a></p>{{else if .Presentation.SVG}}<p><a href="{{.Presentation.SVG}}">Open the retained proposal comparison at full size</a></p><img src="{{.Presentation.SVG}}" alt="Retained proposal comparison for {{.Evidence.Manifest.Name}}">{{end}}</div>
-<section><h2>Locked rules</h2><p class="note">Ratified, then pinned by hash: the code is checked against these, and nothing can change them without a new ratification.</p>{{template "rules" .View}}</section>
+{{.BugPanels}}<section><h2>Locked rules</h2><p class="note">Ratified, then pinned by hash: the code is checked against these, and nothing can change them without a new ratification.</p>{{template "rules" .View}}</section>
 <section><h2>Checked bounds</h2><p class="note">TLC explored every state the model reaches within these.</p>{{template "bounds" .View}}</section>
 {{if .View.Coverage}}<section><h2>Conformance coverage</h2><p class="note">Each check's distinct visited states at its ratified bounds. A full state sample alone establishes no exhaustive exploration, transition or attempt coverage, or proof.</p><ul>{{range .View.Coverage}}<li><code>{{.Source}}{{if .Target}} · {{.Target}}{{end}}{{if .Check}} · {{.Check}}{{end}}{{if .Invocation}} · {{.Invocation}}{{end}}</code>: <strong>{{.Qualification}}</strong> · {{.Detail}}</li>{{end}}</ul></section>{{end}}
 <p class="meta">Receipt commit: <code>{{.Presentation.Commit}}</code><br>Presentation: <code>{{.Presentation.Fingerprint}}</code><br>Format: {{.Presentation.Format}}</p>
@@ -645,11 +664,16 @@ func makeReader(e readerEvidence) readerPage {
 		message, lede = posterNote(message), posterNote(lede)
 	}
 	p := ReaderPresentation{Status: status, Message: message, Commit: e.Commit, Format: readerFormat}
+	var bugPanels template.HTML
+	if svg != "" && e.Report != nil {
+		bugPanels = readerBugPanels(e.Report.Reader.BugPaths())
+	}
 	key := readerHash(readerJSON(struct {
 		Evidence                       readerEvidence
 		Status, Message, SVG, Template string
 		Poster, Still                  string `json:",omitempty"`
-	}{e, status, message, svg, readerIdentityTemplate, poster, still}))
+		BugPanels                      string `json:",omitempty"`
+	}{e, status, message, svg, readerIdentityTemplate, poster, still, string(bugPanels)}))
 	p.Fingerprint = key
 	base := "/reader/" + strings.TrimPrefix(key, "sha256:")
 	p.Page = base + ".html"
@@ -691,11 +715,12 @@ func makeReader(e readerEvidence) readerPage {
 		Details      readerDetails
 		Comparison   readerComparisonPresentation
 		View         evidenceView
-	}{e, p, lede, posters, details, comparison, projectView(e)})
+		BugPanels    template.HTML
+	}{e, p, lede, posters, details, comparison, projectView(e), bugPanels})
 	// The page's own hash versions its URL, so a redesign reaches readers at
 	// once while the evidence keeps its identity (#786).
 	p.Page = base + ".html?h=" + strings.TrimPrefix(readerHash(b.Bytes()), "sha256:")[:16]
-	return readerPage{repo: e.Repo, presentation: p, posters: posters, html: b.Bytes(), svg: []byte(svg), poster: []byte(poster), still: []byte(still)}
+	return boundedBugPage(readerPage{repo: e.Repo, presentation: p, posters: posters, html: b.Bytes(), svg: []byte(svg), poster: []byte(poster), still: []byte(still)}, bugPanels != "")
 }
 
 func (s *Server) keepReader(e readerEvidence) *ReaderPresentation {

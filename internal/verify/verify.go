@@ -176,18 +176,19 @@ type Witness struct {
 // Bug shows the invariants catch a ratified bug: with the bug's action added
 // to Next, TLC must find the expected invariant violated.
 type Bug struct {
-	Name         string             `json:"name"`  // the bug's TLA+ action
-	Label        string             `json:"label"` // the same name in kebab case, for files and receipts
-	Says         string             `json:"says"`
-	Expect       string             `json:"expect"`
-	Caught       bool               `json:"caught"`
-	Outcome      string             `json:"outcome"`
-	Violated     string             `json:"violated,omitempty"`
-	Steps        int                `json:"steps,omitempty"`
-	Trace        string             `json:"trace,omitempty"` // file under traces/, when written
-	Message      string             `json:"message,omitempty"`
-	CodeBehavior string             `json:"code_behavior,omitempty"`
-	Replay       *BugReplayEvidence `json:"replay,omitempty"`
+	Name           string             `json:"name"`  // the bug's TLA+ action
+	Label          string             `json:"label"` // the same name in kebab case, for files and receipts
+	Says           string             `json:"says"`
+	Expect         string             `json:"expect"`
+	Caught         bool               `json:"caught"`
+	Outcome        string             `json:"outcome"`
+	Violated       string             `json:"violated,omitempty"`
+	Steps          int                `json:"steps,omitempty"`
+	Trace          string             `json:"trace,omitempty"` // file under traces/, when written
+	Counterexample *tlc.TraceFile     `json:"counterexample,omitempty"`
+	Message        string             `json:"message,omitempty"`
+	CodeBehavior   string             `json:"code_behavior,omitempty"`
+	Replay         *BugReplayEvidence `json:"replay,omitempty"`
 }
 
 // Agreement compares the implementation's state space with the model's:
@@ -436,7 +437,7 @@ func gateSelected(ctx context.Context, dir, outDir string, tc toolchain.Toolchai
 	defer func() { r.TLCAttempts = budget.Attempts() }()
 	defer func() {
 		if report != nil && err == nil {
-			compute := func() { r.Reader = reader.compute(ctx, runner, r.Design) }
+			compute := func() { r.Reader = reader.compute(ctx, runner, r.Design, r.Bugs) }
 			if completion != nil {
 				completion.compute = compute
 			} else {
@@ -606,6 +607,7 @@ func gateSelected(ctx context.Context, dir, outDir string, tc toolchain.Toolchai
 				return err
 			}
 			out.Outcome, out.Violated = string(res.Outcome), res.Invariant
+			retainBugTrace(&out, res, p.ModuleName())
 			prepareBugReplay(ctx, &out, b, p, modelDir, runner, cfg, res, project.Invariant)
 			if res.Outcome == tlc.Violated && res.Invariant == b.Expect {
 				out.Caught, out.Steps = true, len(res.Trace)-1
@@ -903,6 +905,7 @@ func Fingerprint(r Report) string {
 	r.Bugs = append([]Bug(nil), r.Bugs...)
 	for i := range r.Bugs {
 		r.Bugs[i].Trace = ""
+		r.Bugs[i].Counterexample = nil
 		r.Bugs[i].Replay = portableBugReplay(r.Bugs[i].Replay)
 	}
 	r.Properties = append([]Property(nil), r.Properties...)

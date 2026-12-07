@@ -242,6 +242,9 @@ func validateDraftResult(r *formalize.Result) error {
 	if p.Plan != nil || p.IssuePlan != nil || r.CheckContext.Planning != "" {
 		return fmt.Errorf("saved draft references require modeled evidence")
 	}
+	if !draftEqual(p.Documents, r.Documents.ProposalRecord()) {
+		return fmt.Errorf("saved proposal document availability disagrees with its run")
+	}
 	// Ratification writes where the proposal says, and a payload whose digest
 	// matches can still say anything there. Hold a saved directory, module
 	// and slug to the rules any proposal meets before it's ratified.
@@ -348,6 +351,15 @@ func validateDraftReceipt(p *formalize.Proposal, r *verify.Report, scope statech
 	}
 	if err := validateDraftOutcomes(p, r); err != nil {
 		return err
+	}
+	if err := r.ValidateReaderBugs(project.Lock{Bounds: p.Bounds, Statements: p.Statements}, []byte(p.View)); err != nil {
+		return err
+	}
+	if !draftEqual(p.Reader.Chart.BugPaths(), rr.Chart.BugPaths()) {
+		return fmt.Errorf("saved proposal known-bug paths differ from its receipt")
+	}
+	if p.Reader.Limitation != nil && rr.Limitation != nil && !draftEqual(p.Reader.Limitation.BugPaths, rr.Limitation.BugPaths) {
+		return fmt.Errorf("saved limited proposal known-bug paths differ from its receipt")
 	}
 	// The report names the pinned release; reader provenance hashes the jar
 	// actually used, which can differ in checking fixtures. Both independent

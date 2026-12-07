@@ -155,7 +155,8 @@ var evidenceIcons = map[string]string{
 }
 
 var evidenceFuncs = template.FuncMap{
-	"readerRecord": readerRecord,
+	"readerRecord":      readerRecord,
+	"proposalBugPanels": proposalBugPanels,
 	// short is a pin's first twelve digits, as commands quote a hash.
 	"short": func(pin string) string { return pin[:min(len(pin), 12)] },
 	"icon": func(kind string) template.HTML {

@@ -19,11 +19,11 @@ const savedDraftHTML = `<!doctype html>
 {{if .Comparison}}<p class="lede" data-reader-reason>{{.Comparison.Message}}</p>{{template "reader-details" .Details}}<p><a href="{{.Comparison.Page}}">Proposal chart and comparison evidence</a></p>{{end}}
 <div class="chart">{{if .Posters}}<picture><source media="(prefers-reduced-motion: reduce)" srcset="{{.Posters.Still}}"><img class="poster" src="{{.Posters.Animated}}" alt="Checked draft state chart"></picture>{{end}}
 {{if .Presentation.SVG}}<p><a href="{{.Presentation.SVG}}">Complete native SVG and report</a></p>{{end}}</div>
-{{if .Result.Proposal.Statements}}<section><h2>Candidate rules</h2>{{template "rules" .View}}</section><section><h2>Checked bounds</h2>{{template "bounds" .View}}</section>{{end}}
+{{.BugPanels}}{{if .Result.Proposal.Statements}}<section><h2>Candidate rules</h2>{{template "rules" .View}}</section><section><h2>Checked bounds</h2>{{template "bounds" .View}}</section>{{end}}
 {{range .Questions}}<section><h2>{{.ID}}: {{.Question}}</h2><p>All original alternatives, unratified and model-only. Later answers do not edit these snapshots.</p>
 {{range .Options}}<h3>{{.ID}}: {{.Says}}</h3>{{if .Reader}}<p data-reader-reason>{{.Reader.Message}}</p>{{if ne .Reader.Status "chart"}}<details data-reader-details><summary>Complete option inputs, receipt and reader evidence</summary><pre>{{readerRecord .Preview}}</pre></details>{{end}}<p><a href="{{.Reader.Page}}">Read this option's complete evidence</a></p>{{end}}
 {{if .Posters}}<picture><source media="(prefers-reduced-motion: reduce)" srcset="{{.Posters.Still}}"><img class="poster" src="{{.Posters.Animated}}" alt="Checked alternative state chart"></picture>{{end}}
-{{with .Preview}}{{if .Choices}}<h4>Previously authorized choices at this check</h4><ul class="bounds">{{range $fork, $option := .Choices}}<li class="bound"><b>{{$fork}}</b> <span>= {{$option}}</span></li>{{end}}</ul>{{end}}{{end}}{{end}}</section>{{end}}
+{{with .Preview}}{{with .Model}}{{proposalBugPanels .}}{{end}}{{if .Choices}}<h4>Previously authorized choices at this check</h4><ul class="bounds">{{range $fork, $option := .Choices}}<li class="bound"><b>{{$fork}}</b> <span>= {{$option}}</span></li>{{end}}</ul>{{end}}{{end}}{{end}}</section>{{end}}
 {{if not .Comparison}}<details><summary>Complete saved result</summary><p>Original questions, sources and includes, candidate rules and bounds, TLC outcomes, pinned tool and source identities, captured baselines, comparisons and qualifications, and prior-choice context are retained below. Backend: {{.Result.Usage.Backend}}.</p><pre>{{.Record}}</pre></details>{{end}}
 <p class="meta">Presentation: <code>{{.Presentation.Fingerprint}}</code><br>Format: {{.Presentation.Format}}</p>
 <p class="foot">This is a bounded model explanation. Equal charts do not establish behavioral equivalence. The issue's current answers and ratification remain on its dashboard card.</p>
@@ -43,6 +43,7 @@ type savedDraftView struct {
 	Record       string
 	Details      readerDetails
 	View         evidenceView
+	BugPanels    template.HTML
 }
 
 func makeSavedDraft(ref factory.DraftReference, payload []byte, result *formalize.Result, comparison *ReaderPresentation, native readerPage, questions []Question) (readerPage, error) {
@@ -56,6 +57,9 @@ func makeSavedDraft(ref factory.DraftReference, payload []byte, result *formaliz
 	v := savedDraftView{Reference: ref, Locator: draftLocator(ref), Result: result, Comparison: comparison,
 		Questions: questions, Record: string(payload), View: view}
 	v.Details.Record = string(payload)
+	if len(native.svg) > 0 {
+		v.BugPanels = proposalBugPanels(result.Proposal)
+	}
 	if r := result.Proposal.Reader; r != nil && r.Comparison != nil {
 		v.Details.Notes = append(comparisonSources(r.Comparison), r.Comparison.Qualifications()...)
 	}
@@ -88,6 +92,6 @@ func makeSavedDraft(ref factory.DraftReference, payload []byte, result *formaliz
 	if err := savedDraftTemplate.Execute(&b, v); err != nil {
 		return readerPage{}, err
 	}
-	return readerPage{repo: ref.Repository, presentation: p, posters: v.Posters, html: b.Bytes(),
-		svg: native.svg, poster: native.poster, still: native.still, download: bytes.Clone(payload)}, nil
+	return boundedBugPage(readerPage{repo: ref.Repository, presentation: p, posters: v.Posters, html: b.Bytes(),
+		svg: native.svg, poster: native.poster, still: native.still, download: bytes.Clone(payload)}, proposalHasBugPaths(result.Proposal)), nil
 }
