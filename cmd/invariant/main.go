@@ -508,11 +508,20 @@ func mcpCmd(ctx context.Context, args []string) int {
 		fmt.Fprintln(os.Stderr, "invariant:", err)
 		return 2
 	}
-	calls := toolCalls("gate", *maxRuns)
-	gate := mcp.Tool{
+	server := mcp.Server{Name: "invariant", Version: "0.2", Tools: []mcp.Tool{modeledGateTool(p, ws, tc, *maxRuns, *logPath)}}
+	if err := server.Serve(ctx, os.Stdin, os.Stdout); err != nil {
+		fmt.Fprintln(os.Stderr, "invariant:", err)
+		return 1
+	}
+	return 0
+}
+
+func modeledGateTool(p *project.Project, ws string, tc toolchain.Toolchain, maxRuns int, logPath string) mcp.Tool {
+	calls := toolCalls("gate", maxRuns)
+	return mcp.Tool{
 		Name: "gate",
 		Description: fmt.Sprintf("Run every check of Invariant's gate on your model and code. It reports what failed, "+
-			"with TLC counterexamples and verifier errors. You have %d runs in total.", *maxRuns),
+			"with TLC counterexamples and verifier errors. You have %d runs in total.", maxRuns),
 		Schema: map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false},
 		Call: func(ctx context.Context, _ json.RawMessage) (string, bool) {
 			runs, err := calls(ctx)
@@ -520,7 +529,7 @@ func mcpCmd(ctx context.Context, args []string) int {
 				return "The gate couldn't count this run against your allowance, so it didn't run: " + err.Error(), true
 			}
 			if runs == 0 {
-				return fmt.Sprintf("No gate runs left: you've used all %d.", *maxRuns), true
+				return fmt.Sprintf("No gate runs left: you've used all %d.", maxRuns), true
 			}
 			dir, err := os.MkdirTemp("", "invariant-gate-")
 			if err != nil {
@@ -538,23 +547,17 @@ func mcpCmd(ctx context.Context, args []string) int {
 				// The agent works on its own copy, not the gate's, and the
 				// build's record, which keeps this log, is public (#922).
 				err = verify.Public(err)
-				if *logPath != "" {
-					synth.LogGateRun(*logPath, synth.GateRun{Run: runs, Failed: []string{"couldn't run: " + err.Error()}, At: time.Now().UTC().Format(time.RFC3339)})
+				if logPath != "" {
+					synth.LogGateRun(logPath, synth.GateRun{Run: runs, Failed: []string{"couldn't run: " + err.Error()}, At: time.Now().UTC().Format(time.RFC3339)})
 				}
-				return fmt.Sprintf("The gate couldn't run: %v\n\n(Gate run %d of %d.)", err, runs, *maxRuns), true
+				return fmt.Sprintf("The gate couldn't run: %v\n\n(Gate run %d of %d.)", err, runs, maxRuns), true
 			}
-			if *logPath != "" {
-				synth.LogGateRun(*logPath, synth.GateRun{Run: runs, Passed: r.Passed, Failed: verify.Failed(r), At: time.Now().UTC().Format(time.RFC3339)})
+			if logPath != "" {
+				synth.LogGateRun(logPath, synth.GateRun{Run: runs, Passed: r.Passed, Failed: verify.Failed(r), At: time.Now().UTC().Format(time.RFC3339)})
 			}
-			return verify.Feedback(r) + fmt.Sprintf("\n\n(Gate run %d of %d.)", runs, *maxRuns), false
+			return verify.Feedback(r) + fmt.Sprintf("\n\n(Gate run %d of %d.)", runs, maxRuns), false
 		},
 	}
-	server := mcp.Server{Name: "invariant", Version: "0.2", Tools: []mcp.Tool{gate}}
-	if err := server.Serve(ctx, os.Stdin, os.Stdout); err != nil {
-		fmt.Fprintln(os.Stderr, "invariant:", err)
-		return 1
-	}
-	return 0
 }
 
 // sandbox is where plumbing's tests run: the pinned Python image with the
