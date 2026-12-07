@@ -86,6 +86,7 @@ func (g Go) Verify(ctx context.Context, pkg string) (*Code, error) {
 	return &Code{
 		Verifier: "Gobra", Passed: res.Passed, Functions: res.Functions, Contracts: res.Contracts,
 		Unverified: res.Unverified, Overflow: res.Overflow, Errors: res.Errors,
+		Members: res.Members,
 	}, nil
 }
 

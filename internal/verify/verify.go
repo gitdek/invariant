@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/gitdek/invariant/internal/conformance"
+	"github.com/gitdek/invariant/internal/gobra"
 	"github.com/gitdek/invariant/internal/project"
 	"github.com/gitdek/invariant/internal/tla"
 	"github.com/gitdek/invariant/internal/tlc"
@@ -206,13 +207,14 @@ type Agreement struct {
 
 // Code is the code-level verifier's result.
 type Code struct {
-	Verifier   string   `json:"verifier"`
-	Passed     bool     `json:"passed"`
-	Functions  []string `json:"functions"`
-	Contracts  []string `json:"contracts"`
-	Unverified []string `json:"unverified,omitempty"` // functions the verifier never saw
-	Overflow   bool     `json:"overflow_checked"`
-	Errors     []string `json:"errors,omitempty"`
+	Verifier   string         `json:"verifier"`
+	Passed     bool           `json:"passed"`
+	Functions  []string       `json:"functions"`
+	Contracts  []string       `json:"contracts"`
+	Unverified []string       `json:"unverified,omitempty"` // functions the verifier never saw
+	Overflow   bool           `json:"overflow_checked"`
+	Errors     []string       `json:"errors,omitempty"`
+	Members    []gobra.Member `json:"members,omitempty"` // diagnostics, excluded from the fingerprint
 }
 
 // Build is the language's own static checks and tests, such as go vet and
@@ -896,7 +898,7 @@ func agree(d Design, e Exploration) Agreement {
 // results, file selection and verifier pins. Component reference sets are
 // canonicalized on a detached copy; invocation arguments, observations and
 // diagnostics stay ordered.
-// It leaves out TLC resource history, timestamps, build output and test timings,
+// It leaves out Gobra progress, TLC resource history, timestamps, build output and test timings,
 // the whole version of the host's Go toolchain, where traces were written, the coding
 // agent that wrote the code and where a moved layout moved, which the gate names
 // only where it can read the history, so a local run and a CI run of the same
@@ -904,6 +906,11 @@ func agree(d Design, e Exploration) Agreement {
 func Fingerprint(r Report) string {
 	r.TLCAttempts = nil
 	r.Reader = nil
+	if r.Code != nil {
+		code := *r.Code
+		code.Members = nil
+		r.Code = &code
+	}
 	r.Pins = append([]Pin(nil), r.Pins...)
 	for i := range r.Pins {
 		if l := r.Pins[i].Layout; l != nil {
