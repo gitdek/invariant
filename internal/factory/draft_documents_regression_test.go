@@ -2,7 +2,6 @@ package factory
 
 import (
 	"context"
-	"html"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -34,12 +33,23 @@ func TestDraftReferencesKeepRepositoryPaths(t *testing.T) {
 	}
 }
 
+// Each path is shown verbatim in a code span, where GitHub reads no markup,
+// autolink or @mention; control and format characters are shown as escapes.
 func TestDraftNoticeRendersPathsLiterally(t *testing.T) {
-	name := "docs/<details>**rules**[link](bad).md"
-	p := &formalize.Proposal{Documents: &formalize.Documents{Omissions: []repository.DraftOmission{{Path: name, Reason: "missing"}}}}
-	notice := documentsNotRead(p)
-	if strings.Contains(notice, "<details>") || strings.Contains(notice, "[link](bad)") || strings.Count(html.UnescapeString(notice), name) != 1 {
-		t.Fatalf("notice interpreted a path as markup: %s", notice)
+	for _, c := range []struct{ name, want string }{
+		{"docs/<details>**rules**[link](bad).md", "`docs/<details>**rules**[link](bad).md`"},
+		{"@types/node", "`@types/node`"},
+		{"www.example.com/x.md", "`www.example.com/x.md`"},
+		{"docs/a`b``c.md", "```docs/a`b``c.md```"},
+		{"`edge`", "`` `edge` ``"},
+		{" spaced ", "`  spaced  `"},
+		{"docs/line\nbreak\x00\u202e.md", "`docs/line\\x0abreak\\x00\\u202e.md`"},
+	} {
+		p := &formalize.Proposal{Documents: &formalize.Documents{Omissions: []repository.DraftOmission{{Path: c.name, Reason: "missing"}}}}
+		notice := documentsNotRead(p)
+		if !strings.Contains(notice, "\n- "+c.want+": missing\n") || strings.Count(notice, "\n- ") != 1 {
+			t.Errorf("notice shows %q as %s, want %s", c.name, notice, c.want)
+		}
 	}
 }
 

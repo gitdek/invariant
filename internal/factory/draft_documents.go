@@ -203,8 +203,37 @@ func documentsNotRead(p *formalize.Proposal) string {
 	var b strings.Builder
 	b.WriteString("**Documents not read**\n\nThese paths were unavailable to this draft. Availability records what was supplied, not whether the agent read it.\n\n")
 	for _, omission := range p.Documents.Omissions {
-		fmt.Fprintf(&b, "- %s: %s\n", tableLiteral(omission.Path), tableLiteral(omission.Reason))
+		fmt.Fprintf(&b, "- %s: %s\n", codeLiteral(omission.Path), tableLiteral(omission.Reason))
 	}
 	b.WriteByte('\n')
 	return b.String()
+}
+
+// codeLiteral shows a path in a code span, where GitHub reads no Markdown,
+// HTML, autolink or @mention, so an issue's link or a manifest's entry can't
+// notify anyone or act as markup. Control and format characters, which a
+// manifest's entry can hold, are shown as escapes: a code span would fold a
+// line break into a space, and a bidirectional override would reorder text.
+func codeLiteral(text string) string {
+	var b strings.Builder
+	for _, r := range text {
+		switch {
+		case unicode.IsControl(r):
+			fmt.Fprintf(&b, `\x%02x`, r)
+		case unicode.Is(unicode.Cf, r):
+			fmt.Fprintf(&b, `\u%04x`, r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	text = b.String()
+	fence := "`"
+	for strings.Contains(text, fence) {
+		fence += "`"
+	}
+	// A space on each side keeps a backtick or space at either end literal.
+	if strings.HasPrefix(text, "`") || strings.HasSuffix(text, "`") || strings.HasPrefix(text, " ") || strings.HasSuffix(text, " ") {
+		text = " " + text + " "
+	}
+	return fence + text + fence
 }
