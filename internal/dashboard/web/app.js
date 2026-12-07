@@ -172,7 +172,7 @@
     if (ACT && changed("untaken", [scope, state?.repo])) untaken.paint();
     // The fleet is keyed on what it draws, never on a watcher's heartbeat or
     // lease, which change every minute (#845).
-    if (changed("fleet", [scope, (s.repos || []).map((r) => [r.name, r.short, r.totals, r.factory?.running, r.factory?.doing, r.factory?.steps, r.factory?.waiting, r.gate?.status]), s.projects.map((p) => [p.repo, p.dir, p.name, p.states, p.passed, p.receiptMissing, p.language, p.model]), s.issues.map((i) => [i.repo, i.number, i.stage, i.open, i.project, i.title, i.waiting?.kind, i.waiting?.failure, i.byHand, i.plan, i.doing, i.waits])])) renderFleet(s);
+    if (changed("fleet", [scope, (s.repos || []).map((r) => [r.name, r.short, r.totals, r.factory?.running, r.factory?.doing, r.factory?.steps, r.factory?.waiting, r.factory?.slotWaits, r.gate?.status]), s.projects.map((p) => [p.repo, p.dir, p.name, p.states, p.passed, p.receiptMissing, p.language, p.model]), s.issues.map((i) => [i.repo, i.number, i.stage, i.open, i.project, i.title, i.waiting?.kind, i.waiting?.failure, i.byHand, i.plan, i.doing, i.waits])])) renderFleet(s);
     // The headline counts what needs a person, which a post from /act
     // changes at once without changing anything else it draws (#175).
     if (changed("now", [scope, s.now, s.nowBy, s.factory, s.main, s.receipts?.id, s.repos, s.issues.filter((i) => i.open && i.waiting).map((i) => [i.repo, i.number])])) renderNow(s);
@@ -263,9 +263,13 @@
     } else {
       // With several steps running, the chip counts them, and no one step's
       // checks are shown (D-0113). A step whose Codex run waits for its turn
-      // isn't running yet, and is counted apart (#948).
-      const many = n.running + (n.waiting || 0) > 1;
-      const w = n.waiting ? [n.running ? "factory pulse" : "factory", `${n.running ? `${n.running} running, ` : ""}${n.waiting} waiting ${n.waiting === 1 ? "its" : "their"} turn`]
+      // isn't running yet, and is counted apart (#948), as is one that waits
+      // for an agent slot, when its watcher says so (#958). The snapshot
+      // leaves out a count of none, which counts as none.
+      const running = n.running || 0, turns = n.waiting || 0, slots = n.slotWaits || 0;
+      const many = running + turns + slots > 1;
+      const apart = [turns ? `${turns} waiting ${turns === 1 ? "its" : "their"} turn` : "", slots ? `${slots} waiting for a slot` : ""].filter(Boolean);
+      const w = apart.length ? [n.running ? "factory pulse" : "factory", [n.running ? `${n.running} running` : "", ...apart].filter(Boolean).join(", ")]
         : many ? ["factory pulse", `${n.running} steps running`]
         : { people: ["people", "Waiting on a person"], ci: ["ci pulse", "CI's gate is running"], factory: ["factory pulse", "The factory is working"] }[n.waitingOn] || ["", n.stage];
       chips.push(`<span class="chip ${w[0]}"><i></i>${w[1]}</span>`);
@@ -2638,10 +2642,10 @@
     const open = issues.filter((i) => i.open), merged = issues.filter((i) => i.stage === "merged");
     const n = projects.length, inner = 50, outer = R - 40;
     const orbitR = (i) => (n <= 1 ? (inner + outer) / 2 : inner + ((outer - inner) * i) / (n - 1));
-    // A watcher whose every step waits for Codex's turn isn't working yet
-    // (#948).
-    const turns = r.factory?.waiting || [];
-    const working = r.factory?.running && r.factory?.doing && (r.factory.steps || [{ issue: r.factory.issue }]).some((st) => !turns.includes(st.issue));
+    // A watcher whose every step waits for Codex's turn, or for one of its
+    // agent slots, isn't working yet (#948, #958).
+    const turns = r.factory?.waiting || [], slotWaits = r.factory?.slotWaits || [];
+    const working = r.factory?.running && r.factory?.doing && (r.factory.steps || [{ issue: r.factory.issue }]).some((st) => !turns.includes(st.issue) && !slotWaits.includes(st.issue));
     const waitingTurn = r.factory?.running && !working && turns.length > 0;
     const ciRunning = r.gate && r.gate.status !== "completed";
     let g = `<defs>
@@ -2897,16 +2901,24 @@
     });
   }
 
-  // holderWords names the step whose run holds Codex's turn: "#944's build".
+  // holderWords names the step whose run holds Codex's turn, or whose
+  // operation holds an agent slot: "#944's build".
   const holderWords = (h) => `${ref(h.repo, h.issue)}'s ${h.doing === "formalizing" || h.doing === "answering" ? "draft" : "build"}`;
+  // slotWords says what a step that waits for an agent slot waits on: "which
+  // #944's build and #945's draft hold" (#958).
+  const slotWords = (held) => {
+    const words = held.map(holderWords);
+    const list = words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`;
+    return words.length ? `, which ${list} ${words.length === 1 ? "holds" : "hold"}` : "";
+  };
   // renderCard shows a step on its card.
   function renderCard(c) {
     const { el, l } = c;
     el.classList.toggle("ended", !!l.ended);
-    el.classList.toggle("waiting", !!l.waits && !l.ended);
+    el.classList.toggle("waiting", !!(l.waits || l.slot) && !l.ended);
     if (!l.ended) el.classList.remove("open");
     const word = $(".live-word", el), fold = $(".fold", el);
-    if (word) word.textContent = l.ended ? "Finished" : l.waits ? "Waiting" : "Live";
+    if (word) word.textContent = l.ended ? "Finished" : l.waits || l.slot ? "Waiting" : "Live";
     if (fold) {
       const open = el.classList.contains("open");
       fold.hidden = !l.ended;
@@ -2924,6 +2936,10 @@
     // A Codex run that waits for its turn hasn't started, and says what it
     // waits for, and on whom, when the page can tell (#948).
     else if (l.waits) now = `<b>Waiting for Codex's turn</b>${l.heldBy ? `, which ${esc(holderWords(l.heldBy))} holds` : ""}. Its time starts when its turn comes · waiting <span data-since="${esc(l.waits)}"></span>`;
+    // A step that waits for one of its watcher's agent slots hasn't started
+    // its run, and says which steps hold the slots, as its watcher records
+    // them (#958).
+    else if (l.slot) now = `<b>Waiting for an agent slot</b>${esc(slotWords(l.slot.heldBy || []))}. Its time starts when its run does · waiting <span data-since="${esc(l.slot.since)}"></span>`;
     else if (l.agent) now = `<b>The agent ${esc(l.agent)}.</b> The factory is checking its work.`;
     else {
       // How long it's been at it: this stretch of thinking, or the tool
@@ -3012,8 +3028,9 @@
   // toward it; without one, a hand sweeps the ring once a minute.
   function tickCard(c, landing) {
     const l = c.l;
-    // A run that waits for its turn has no clock yet (#948).
-    if (l.waits && !l.ended) return;
+    // A run that waits for its turn has no clock yet (#948), and neither
+    // does a step that waits for an agent slot (#958).
+    if ((l.waits || l.slot) && !l.ended) return;
     const end = l.ended ? T(l.ended) : Date.now();
     // A Codex run's time starts with its turn, as its time limit does.
     const elapsed = Math.max(0, (end - (T(l.turn) || T(l.since))) / 1000);

@@ -280,6 +280,11 @@ type Watcher struct {
 	// Waiting are the issues of those steps whose Codex run waits for its
 	// turn, which another run holds (#948): they aren't running yet.
 	Waiting []int `json:"waiting,omitempty"`
+	// SlotWaits are the issues of those steps that wait for one of the
+	// watcher's agent slots, which other steps hold, as the watcher records
+	// it (#958): they have no run yet. A watcher built before #958 records
+	// none.
+	SlotWaits []int `json:"slotWaits,omitempty"`
 	// Runs are the checks the current step has run so far: TLC checks of a
 	// draft while formalizing, or gate runs while building. Keep an empty
 	// value explicit so successive snapshots clear the previous run's checks.
@@ -322,8 +327,9 @@ type Now struct {
 	Stage     string     `json:"stage"`               // idle, or the issue's stage
 	WaitingOn string     `json:"waitingOn,omitempty"` // factory, people or ci
 	Since     *time.Time `json:"since,omitempty"`
-	Running   int        `json:"running,omitempty"` // the steps doing something, which the headline names
-	Waiting   int        `json:"waiting,omitempty"` // the steps whose Codex run waits for its turn (#948)
+	Running   int        `json:"running,omitempty"`   // the steps doing something, which the headline names
+	Waiting   int        `json:"waiting,omitempty"`   // the steps whose Codex run waits for its turn (#948)
+	SlotWaits int        `json:"slotWaits,omitempty"` // the steps that wait for an agent slot, as their watcher records it (#958)
 }
 
 type MainState struct {
@@ -378,6 +384,10 @@ type Project struct {
 	Factory        bool                `json:"factory"`         // built by the factory from an issue
 	Reader         *ReaderPresentation `json:"reader,omitempty"`
 	Poster         *PosterLinks        `json:"poster,omitempty"`
+	// ReaderEvidence is the SHA-256 of the evidence record its reader page
+	// was drawn from. A restart that draws the page differently draws it
+	// again only from that record (#674).
+	ReaderEvidence string `json:"readerEvidence,omitempty"`
 }
 
 type Statement struct {
@@ -635,7 +645,9 @@ func (s *Server) loadSnapshot() {
 	}
 	// The snapshot's totals and tiles still count evidence a restart rejects,
 	// and can't be recomputed without the receipts, so serve nothing from it
-	// then: the first read of GitHub publishes the whole page afresh.
+	// then: the first read of GitHub publishes the whole page afresh. A page
+	// whose evidence is intact, and only drawn differently now, is drawn
+	// again and served at once (#674).
 	if s.restoreReaders(&snap) {
 		s.logf("not serving the last snapshot: its cached reader evidence is damaged or obsolete")
 		return
@@ -1222,6 +1234,9 @@ func (s *Server) assemble(now time.Time) Snapshot {
 				if since, ok := waitsForTurn(work, r.Name, step); ok {
 					w.Waiting, waits[step.Issue] = append(w.Waiting, step.Issue), since
 				}
+				if waitsForSlot(step) {
+					w.SlotWaits = append(w.SlotWaits, step.Issue)
+				}
 			}
 			w.Runs, w.RunsKind = runsOf(work, r.Name, w)
 			rs.Factory = w
@@ -1314,6 +1329,7 @@ func (s *Server) assemble(now time.Time) Snapshot {
 				p.Repo = r.Name
 				p.Reader = ps.reader
 				p.Poster = s.postersFor(ps.reader)
+				p.ReaderEvidence = s.readerEvidenceFor(ps.reader)
 				p.Graph = rep != nil && (ready[ps.key] || s.cached(ps.key))
 				snap.Projects = append(snap.Projects, p)
 				rs.Projects++
@@ -1621,7 +1637,8 @@ func stepsLine(steps []namedStep, primary string) string {
 // an agent's step with no run waits for one of the factory's agent slots, or
 // for a moment before or after one. An issue's lane says so by its stage,
 // not by what the step will do (#948). The headline still counts such a
-// step as running, as #158's plan has it.
+// step as running, as #158's plan has it, unless its watcher records that
+// it waits for a slot (#958).
 func queued(step Step) bool {
 	prefix, _ := stepFiles(step.Doing)
 	return prefix != "" && step.Run == "" && step.Ended == nil
@@ -1803,29 +1820,38 @@ func nowLine(ws []namedWatcher, issues []Issue, primary string) Now {
 	running := false
 	// Every step that's doing something, in every watcher here,
 	// longest-running first (D-0113), and apart from them, the steps whose
-	// Codex run waits for its turn, which aren't running yet (#948).
-	var steps, waiting []namedStep
+	// Codex run waits for its turn (#948), and those that wait for one of
+	// their watcher's agent slots (#958), which aren't running yet.
+	var steps, waiting, slotted []namedStep
 	for _, nw := range ws {
 		running = running || nw.w.Running
 		for _, step := range nw.w.doing() {
-			if slices.Contains(nw.w.Waiting, step.Issue) {
+			switch {
+			case slices.Contains(nw.w.Waiting, step.Issue):
 				waiting = append(waiting, namedStep{repo: nw.repo, Step: step})
-			} else {
+			case slices.Contains(nw.w.SlotWaits, step.Issue):
+				slotted = append(slotted, namedStep{repo: nw.repo, Step: step})
+			default:
 				steps = append(steps, namedStep{repo: nw.repo, Step: step})
 			}
 		}
 	}
-	sort.SliceStable(steps, func(i, j int) bool { return steps[i].Since.Before(steps[j].Since) })
-	sort.SliceStable(waiting, func(i, j int) bool { return waiting[i].Since.Before(waiting[j].Since) })
-	if len(steps) > 0 || len(waiting) > 0 {
-		// The longest-running step leads, or else the longest-waiting.
+	for _, list := range [][]namedStep{steps, waiting, slotted} {
+		sort.SliceStable(list, func(i, j int) bool { return list[i].Since.Before(list[j].Since) })
+	}
+	if len(steps) > 0 || len(waiting) > 0 || len(slotted) > 0 {
+		// The longest-running step leads, or else the longest-waiting for
+		// Codex's turn, or else for a slot.
 		lead := steps
 		if len(lead) == 0 {
 			lead = waiting
 		}
+		if len(lead) == 0 {
+			lead = slotted
+		}
 		st := lead[0]
 		ref := issueRef(st.repo, primary, st.Issue)
-		n := Now{Issue: st.Issue, Repo: st.repo, WaitingOn: WhoFactory, Stage: StageBuilding, Running: len(steps), Waiting: len(waiting)}
+		n := Now{Issue: st.Issue, Repo: st.repo, WaitingOn: WhoFactory, Stage: StageBuilding, Running: len(steps), Waiting: len(waiting), SlotWaits: len(slotted)}
 		if !st.Since.IsZero() {
 			since := st.Since
 			n.Since = &since
@@ -1843,20 +1869,26 @@ func nowLine(ws []namedWatcher, issues []Issue, primary string) Now {
 			n.Headline = "Writing the code for " + ref
 		}
 		// Several steps share the headline, and no one issue's title is
-		// the detail. Those that wait for Codex's turn say so.
+		// the detail. Those that wait for Codex's turn, or for an agent
+		// slot, say so.
+		var apart []string
+		if len(waiting) > 0 {
+			apart = append(apart, "waiting for Codex's turn on "+issueRefs(waiting, primary))
+		}
+		if len(slotted) > 0 {
+			apart = append(apart, "waiting for a slot on "+issueRefs(slotted, primary))
+		}
 		switch {
 		case len(steps) == 0:
-			n.Headline = "Waiting for Codex's turn on " + issueRefs(waiting, primary)
-			if len(waiting) == 1 {
+			line := strings.Join(apart, " · ")
+			n.Headline = strings.ToUpper(line[:1]) + line[1:]
+			if len(waiting)+len(slotted) == 1 {
 				if is := find(st.repo, st.Issue); is != nil {
 					n.Detail = is.Title
 				}
 			}
-		case len(steps) > 1 || len(waiting) > 0:
-			n.Headline = stepsLine(steps, primary)
-			if len(waiting) > 0 {
-				n.Headline += " · waiting for Codex's turn on " + issueRefs(waiting, primary)
-			}
+		case len(steps) > 1 || len(apart) > 0:
+			n.Headline = strings.Join(append([]string{stepsLine(steps, primary)}, apart...), " · ")
 		default:
 			if is := find(st.repo, st.Issue); is != nil {
 				n.Detail = is.Title

@@ -50,7 +50,73 @@ func (p BugPath) lines() []string {
 	return lines
 }
 
-// BugPathsMarkdown keeps every occurrence, even in a compact publication.
+// CompactBugPathsMarkdown summarizes each known-bug path in one row, for a
+// compact publication whose caller links the complete saved record, where
+// BugPathsMarkdown's complete paths stay (#992). No path keeps no bytes.
+func CompactBugPathsMarkdown(paths []BugPath) string {
+	return compactPathsMarkdown("", paths)
+}
+
+// compactPathsMarkdown introduces a side's rows by that side's name, as
+// comparisonPathsMarkdown does its complete paths, or as a chart's own.
+func compactPathsMarkdown(side string, paths []BugPath) string {
+	if len(paths) == 0 {
+		return ""
+	}
+	heading := "\n**Known-bug counterexamples**\n\n"
+	if side != "" {
+		heading = "\n" + side + " known-bug counterexamples:\n\n"
+	}
+	return heading + BugPathRows(paths) + "\n"
+}
+
+// BugPathRows gives each path one row: the bug, the rule it must break, the
+// rule TLC found broken, whether it was caught, and the path's length and
+// ending. A path that wasn't drawn gives its diagnostic, whole. Every cell
+// is literal text.
+func BugPathRows(paths []BugPath) string {
+	if len(paths) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("| Known bug | Must break | TLC found broken | Caught | Path |\n| :-- | :-- | :-- | :-- | :-- |\n")
+	for _, p := range paths {
+		broken, caught := p.Violated, "no"
+		if broken == "" {
+			broken = "none"
+		}
+		if p.Caught {
+			caught = "yes"
+		}
+		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s |\n", TableLiteral(p.Name), TableLiteral(p.Expect), TableLiteral(broken), caught, TableLiteral(p.summary()))
+	}
+	return b.String()
+}
+
+// summary is a path's length and how it ends, or why it wasn't drawn. It
+// branches on the status first: an uncaught check can keep a real trace, and
+// it still draws nothing.
+func (p BugPath) summary() string {
+	if p.Status != "path" {
+		return "not drawn: " + p.Code + ": " + p.Message
+	}
+	states := fmt.Sprintf("%d states", len(p.States))
+	if len(p.States) == 1 {
+		states = "1 state"
+	}
+	switch {
+	case p.Shortest:
+		return states + ", TLC's shortest safety counterexample"
+	case p.Trace != nil && p.Trace.Stutters:
+		return states + ", then a stutter at the last step forever"
+	case p.Trace != nil && p.Trace.Loop > 0:
+		return states + fmt.Sprintf(", then a loop back to step %d forever", p.Trace.Loop)
+	}
+	return states
+}
+
+// BugPathsMarkdown keeps every occurrence. Complete comments, receipts and
+// the saved record carry it; a compact publication has a row per path.
 func BugPathsMarkdown(paths []BugPath) string {
 	var b strings.Builder
 	for _, p := range paths {

@@ -230,7 +230,14 @@ func proposalComment(p *formalize.Proposal, r *verify.Report, m Marker) string {
 }
 
 func proposalCommentWithEvidence(p *formalize.Proposal, r *verify.Report, m Marker, evidence string) string {
+	return composeProposal(p, r, m, evidence, nil)
+}
+
+// composeProposal is proposalCommentWithEvidence, marking each part of its
+// body in parts, when it's given, for a compact refusal to measure.
+func composeProposal(p *formalize.Proposal, r *verify.Report, m Marker, evidence string, parts *commentParts) string {
 	var b strings.Builder
+	parts.mark(&b, "the statements")
 	fmt.Fprintf(&b, "Here's what I propose must always be true for **%s**. Once you ratify it, these statements are pinned by hash, and I can't change them. "+
 		"Then %s.\n\n", p.Name, thenWhat(p, "write the code"))
 	b.WriteString("| Statement | Kind | Says |\n| :-- | :-- | :-- |\n")
@@ -242,14 +249,18 @@ func proposalCommentWithEvidence(p *formalize.Proposal, r *verify.Report, m Mark
 		says += bugClassification(s)
 		fmt.Fprintf(&b, "| `%s` | %s | %s |\n", s.Name, s.Kind, says)
 	}
+	parts.mark(&b, "the listed mistakes")
 	b.WriteString(mistakeComment(p))
+	parts.mark(&b, "what TLC checked")
 	if r != nil {
 		fmt.Fprintf(&b, "\n**Already checked** against a draft model, within %s: %s\n", bounds(p.Bounds), checked(r))
 	}
 	if note := unbuildable(p); note != "" {
 		b.WriteString("\n" + note + "\n")
 	}
+	parts.mark(&b, "the reader chart and known-bug paths")
 	b.WriteString(readerCommentWithEvidence(p, evidence))
+	parts.mark(&b, "the changes from the previous draft")
 	if p.Reader != nil && p.Reader.Comparison != nil {
 		old := p.Reader.Comparison.Baseline
 		changes := formalize.Diff(&formalize.Current{ModuleText: old.Model, Lock: old.Lock}, p)
@@ -264,6 +275,7 @@ func proposalCommentWithEvidence(p *formalize.Proposal, r *verify.Report, m Mark
 			}
 		}
 	}
+	parts.mark(&b, "the decisions on this issue")
 	if evidence != "" {
 		b.WriteString(compactAnswers(m.Answers))
 	} else if len(m.Answers) > 0 {
@@ -272,13 +284,17 @@ func proposalCommentWithEvidence(p *formalize.Proposal, r *verify.Report, m Mark
 			fmt.Fprintf(&b, "- %s. %s **%s.** %s (@%s)\n", a.Fork, a.Question, a.Option, a.Says, a.By)
 		}
 	}
+	parts.mark(&b, "the statements in TLA+")
 	if pinned, err := p.Pinned(); evidence == "" && err == nil {
 		fmt.Fprintf(&b, "\n<details>\n<summary>The statements in TLA+</summary>\n\n```tla\n%s```\n\n</details>\n", pinned)
 	}
+	parts.mark(&b, "the link to the saved record")
 	b.WriteString(evidence)
 	closing := fmt.Sprintf("\n\nTo ratify exactly this, comment `/invariant ratify %s`. "+
 		"To change anything, say what in a comment, then comment `/invariant revise`.", strings.TrimPrefix(p.Hash, "sha256:")[:hashChars])
-	return post("proposal for ratification", strings.TrimSuffix(b.String(), "\n"), m, closing)
+	out := post("proposal for ratification", strings.TrimSuffix(b.String(), "\n"), m, closing)
+	parts.end(&b, out, m)
+	return out
 }
 
 // amendmentComment proposes changes to an existing project: what's
@@ -289,13 +305,25 @@ func amendmentComment(p *formalize.Proposal, r *verify.Report, ch *formalize.Cha
 }
 
 func amendmentCommentWithEvidence(p *formalize.Proposal, r *verify.Report, ch *formalize.Changes, m Marker, evidence string) string {
+	return composeAmendment(p, r, ch, m, evidence, tlaInComment, nil)
+}
+
+// composeAmendment is amendmentCommentWithEvidence, leaving as much of its
+// TLA+ to the saved record as step says (#992), and marking each part of
+// its body in parts, when it's given, for a compact refusal to measure. A
+// complete comment keeps all of its TLA+.
+func composeAmendment(p *formalize.Proposal, r *verify.Report, ch *formalize.Changes, m Marker, evidence string, step recordTLA, parts *commentParts) string {
 	var b strings.Builder
 	t := p.Target
+	parts.mark(&b, "the introduction and warnings")
 	fmt.Fprintf(&b, "Here's how I propose to change **%s**, in `%s`. It amends the statements ratified in %s (proposal `%s`). "+
 		"Once you ratify it, the whole new set is pinned by hash. Then %s.\n\n",
 		p.Name, t.Dir, t.Previous, short(t.Amends), thenWhat(p, "change the code"))
 	if ch == nil {
 		ch = &formalize.Changes{}
+	}
+	if evidence == "" {
+		step = tlaInComment
 	}
 	names := func(cs []formalize.Change) string {
 		var out []string
@@ -324,12 +352,24 @@ func amendmentCommentWithEvidence(p *formalize.Proposal, r *verify.Report, ch *f
 		}
 	}
 	// A callout sends its reader to the old and new TLA+ further down. A
-	// compact comment keeps that section, and points at the complete record
-	// instead for a statement the section has nothing to show for: one whose
-	// pin changed while neither its own text nor a definition under it did.
+	// compact comment points at the complete record instead for a statement
+	// the section doesn't show all of: one whose pin changed while neither
+	// its own text nor a definition under it did, one that depends on a
+	// definition the amendment removes once the old TLA+ of what it removes
+	// is left to the record, and every one once all of it is (#992).
+	removedDefs := removedDefinitions(ch)
+	shown := func(c formalize.Change) bool {
+		switch {
+		case step == tlaAllOut, c.OwnTextSame() && len(c.Through) == 0:
+			return false
+		case step == tlaRemovedOut:
+			return !slices.ContainsFunc(c.Through, func(n string) bool { return removedDefs[n] })
+		}
+		return true
+	}
 	where := func(cs []formalize.Change) string {
 		for _, c := range cs {
-			if evidence != "" && c.OwnTextSame() && len(c.Through) == 0 {
+			if evidence != "" && !shown(c) {
 				return "in the complete record"
 			}
 		}
@@ -375,6 +415,7 @@ func amendmentCommentWithEvidence(p *formalize.Proposal, r *verify.Report, ch *f
 	if note := unbuildable(p); note != "" {
 		b.WriteString(note + "\n\n")
 	}
+	parts.mark(&b, "the statement changes")
 	changed := len(ch.Of(formalize.Added)) + len(ch.Of(formalize.Changed)) + len(ch.Of(formalize.Removed))
 	if changed == 0 {
 		if p.Reader != nil && p.Reader.Comparison != nil && (p.Reader.Comparison.ModelChanged || p.Reader.Comparison.ViewChanged || p.Reader.Comparison.BoundsChanged) {
@@ -407,6 +448,7 @@ func amendmentCommentWithEvidence(p *formalize.Proposal, r *verify.Report, ch *f
 			fmt.Fprintf(&b, "| `%s` | **removed** %s | %s |\n", c.Name, c.Old.Kind, tableLiteral(c.Old.Says)+bugClassification(*c.Old))
 		}
 	}
+	parts.mark(&b, "the unchanged statements and bound changes")
 	if same := ch.Of(formalize.Unchanged); len(same) > 0 {
 		fmt.Fprintf(&b, "\nUnchanged: %s.\n", names(same))
 	}
@@ -423,14 +465,19 @@ func amendmentCommentWithEvidence(p *formalize.Proposal, r *verify.Report, ch *f
 	if len(ch.Bounds) > 0 {
 		b.WriteString("\n")
 	}
+	parts.mark(&b, "what TLC checked")
 	if r != nil {
 		fmt.Fprintf(&b, "\n**Already checked** against the amended model, within %s: %s\n", bounds(p.Bounds), checked(r))
 	}
+	parts.mark(&b, "the complete candidate statements")
 	if evidence != "" {
 		b.WriteString("\n**Complete candidate statements:**\n\n" + compactStatements(p))
 	}
+	parts.mark(&b, "the listed mistakes")
 	b.WriteString(mistakeComment(p))
+	parts.mark(&b, "the reader comparison and known-bug paths")
 	b.WriteString(readerCommentWithEvidence(p, evidence))
+	parts.mark(&b, "the decisions on this issue")
 	if evidence != "" {
 		b.WriteString(compactAnswers(m.Answers))
 	} else if len(m.Answers) > 0 {
@@ -439,6 +486,28 @@ func amendmentCommentWithEvidence(p *formalize.Proposal, r *verify.Report, ch *f
 			fmt.Fprintf(&b, "- %s. %s **%s.** %s (@%s)\n", a.Fork, a.Question, a.Option, a.Says, a.By)
 		}
 	}
+	// What changes is what a person approves. A compact comment keeps as
+	// much of its TLA+ as fits and says beside the link what it leaves to
+	// the saved record (#992).
+	parts.mark(&b, "what changes, in TLA+")
+	b.WriteString(amendmentTLA(ch, step))
+	parts.mark(&b, "the link to the saved record")
+	b.WriteString(evidence)
+	closing := fmt.Sprintf("\n\nTo ratify exactly this, comment `/invariant ratify %s`. "+
+		"To change anything, say what in a comment, then comment `/invariant revise`.", strings.TrimPrefix(p.Hash, "sha256:")[:hashChars])
+	out := post("amendment for ratification", strings.TrimSuffix(b.String(), "\n"), m, closing)
+	parts.end(&b, out, m)
+	return out
+}
+
+// amendmentTLA is what an amendment changes, in TLA+, less what step leaves
+// to the saved record: first the old TLA+ of the statements and definitions
+// it removes, then all of it.
+func amendmentTLA(ch *formalize.Changes, step recordTLA) string {
+	if step == tlaAllOut {
+		return ""
+	}
+	removedDefs := removedDefinitions(ch)
 	var tla strings.Builder
 	for _, c := range ch.Statements {
 		switch c.How {
@@ -450,21 +519,34 @@ func amendmentCommentWithEvidence(p *formalize.Proposal, r *verify.Report, ch *f
 			}
 			fmt.Fprintf(&tla, "**`%s`**, before:\n\n```tla\n%s\n```\n\nafter:\n\n```tla\n%s\n```\n\n", c.Name, c.OldText, c.NewText)
 		case formalize.Removed:
+			if step == tlaRemovedOut {
+				continue
+			}
 			fmt.Fprintf(&tla, "**`%s`**, removed:\n\n```tla\n%s\n```\n\n", c.Name, c.OldText)
 		}
 	}
 	for _, d := range ch.Definitions {
+		if step == tlaRemovedOut && removedDefs[d.Name] {
+			continue
+		}
 		fmt.Fprintf(&tla, "**`%s`**, which statements above depend on, before:\n\n```tla\n%s\n```\n\nafter:\n\n```tla\n%s\n```\n\n", d.Name, d.OldText, d.NewText)
 	}
-	// What changes is what a person approves, so a compact comment keeps
-	// its TLA+ too: it counts toward the size a compact comment must fit.
-	if tla.Len() > 0 {
-		fmt.Fprintf(&b, "\n<details>\n<summary>What changes, in TLA+</summary>\n\n%s</details>\n", tla.String())
+	if tla.Len() == 0 {
+		return ""
 	}
-	b.WriteString(evidence)
-	closing := fmt.Sprintf("\n\nTo ratify exactly this, comment `/invariant ratify %s`. "+
-		"To change anything, say what in a comment, then comment `/invariant revise`.", strings.TrimPrefix(p.Hash, "sha256:")[:hashChars])
-	return post("amendment for ratification", strings.TrimSuffix(b.String(), "\n"), m, closing)
+	return fmt.Sprintf("\n<details>\n<summary>What changes, in TLA+</summary>\n\n%s</details>\n", tla.String())
+}
+
+// removedDefinitions names the definitions an amendment removes: those under
+// its statements that its new model no longer holds.
+func removedDefinitions(ch *formalize.Changes) map[string]bool {
+	out := map[string]bool{}
+	for _, d := range ch.Definitions {
+		if strings.TrimSpace(d.NewText) == "" {
+			out[d.Name] = true
+		}
+	}
+	return out
 }
 
 // list writes names in code and joins them: `a`, `a` and `b`, or

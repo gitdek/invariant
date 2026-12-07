@@ -55,15 +55,28 @@ type Live struct {
 	Waits  *time.Time `json:"waits,omitempty"`
 	HeldBy *Holder    `json:"heldBy,omitempty"`
 	Turn   *time.Time `json:"turn,omitempty"`
+	// Slot is the step's wait for one of its watcher's agent slots, as the
+	// watcher records it, while it waits (#958). Its run hasn't started, so
+	// it has no turn and no activity, and its card no clock.
+	Slot *LiveSlot `json:"slot,omitempty"`
 
 	path string // the transcript supplying this view; never serialized
 }
 
-// Holder is a step whose Codex run holds the turn others wait for (#948).
+// Holder is a step whose Codex run holds the turn others wait for (#948),
+// or whose operation holds an agent slot another step waits for (#958).
 type Holder struct {
 	Repo  string `json:"repo"`
 	Issue int    `json:"issue"`
 	Doing string `json:"doing"`
+}
+
+// LiveSlot is a step's wait for one of its watcher's agent slots, on its
+// card (#958): since when it has waited, and the watcher's steps whose
+// operations hold the slots.
+type LiveSlot struct {
+	Since  time.Time `json:"since"`
+	HeldBy []Holder  `json:"heldBy"`
 }
 
 // Mark is one tool call, or one stretch of thinking between tool calls.
@@ -784,14 +797,23 @@ func (s *Server) refreshLive(now time.Time) error {
 		}
 	}
 	// Longest-running first, and the runs that wait for their turn after
-	// them, longest-waiting first, in about the order they take it.
-	sort.SliceStable(steps, func(i, j int) bool {
-		if (steps[i].Waits == nil) != (steps[j].Waits == nil) {
-			return steps[i].Waits == nil
+	// them, longest-waiting first, in about the order they take it. The
+	// steps that wait for an agent slot come last, longest-waiting first,
+	// since they wait for their turn after that (#958).
+	rank := func(v Live) (int, *time.Time) {
+		switch {
+		case v.Slot != nil:
+			return 2, &v.Slot.Since
+		case v.Waits != nil:
+			return 1, v.Waits
 		}
-		a, b := steps[i].Since, steps[j].Since
-		if steps[i].Waits != nil {
-			a, b = steps[i].Waits, steps[j].Waits
+		return 0, v.Since
+	}
+	sort.SliceStable(steps, func(i, j int) bool {
+		ri, a := rank(steps[i])
+		rj, b := rank(steps[j])
+		if ri != rj {
+			return ri < rj
 		}
 		return a != nil && (b == nil || a.Before(*b))
 	})
@@ -823,11 +845,15 @@ func (s *Server) liveSteps(repo string, st Status, work string, read map[string]
 // liveStep reads one step from its own issue's named run directory: its
 // transcript, only as far as it's new, and its checks' log. It's nil for a
 // step with no agent at work, doing nothing yet or ratifying, and for one
-// whose directory isn't there yet.
+// whose directory isn't there yet. A step whose watcher records that it
+// waits for an agent slot has a card that reads nothing (#958).
 func (s *Server) liveStep(repo string, st Status, step Step, work string, read map[string]bool) *Live {
 	prefix, _ := stepFiles(step.Doing)
 	if step.Issue == 0 || prefix == "" {
 		return nil
+	}
+	if waitsForSlot(step) {
+		return slotCard(repo, st, step)
 	}
 	dir := stepDir(work, repo, step)
 	if dir == "" {
@@ -964,7 +990,7 @@ func (s *Server) finishedStep(repo string, step Step, work string, read map[stri
 	v.Title = liveTitle(step.Doing, true)
 	v.Run, v.path, v.Ended, v.Now = step.Run, path, &ended, ""
 	v.ThinkingPending = false
-	v.Turn, v.Waits, v.HeldBy = turnOf(path), nil, nil
+	v.Turn, v.Waits, v.HeldBy, v.Slot = turnOf(path), nil, nil, nil
 	if !step.Since.IsZero() {
 		since := step.Since
 		v.Since = &since
@@ -1014,6 +1040,54 @@ func waitsForTurn(work, repo string, step Step) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	return info.ModTime().UTC(), true
+}
+
+// waitsForSlot says whether a step waits for one of its watcher's agent
+// slots, as the watcher records it (#958): an agent's draft, answer or build
+// with the record, which names no run and hasn't ended. A step that names
+// its run has started, whatever else it says. Its watcher writes the record
+// only while the step waits, and takes it away in the same write that has
+// the step hold a slot, or as soon as it stops waiting. The page reads the
+// steps of running watchers only, so a record a watcher that stopped or
+// crashed left behind is never shown, and a watcher that starts writes its
+// steps afresh. A watcher built before #958 writes none, and its steps read
+// as they did: one with no run counts as running, with no card.
+func waitsForSlot(step Step) bool {
+	prefix, _ := stepFiles(step.Doing)
+	return step.Slot != nil && prefix != "" && step.Run == "" && step.Ended == nil
+}
+
+// slotCard is the card of a step that waits for one of its watcher's agent
+// slots (#958). Its run hasn't started, so nothing of it is read: the card
+// says what the step waits for, since when, and which of the watcher's steps
+// hold the slots, and it has no clock. Its since is the step's start, as
+// #269's plan has it.
+func slotCard(repo string, st Status, step Step) *Live {
+	v := &Live{Repo: repo, Issue: step.Issue, Doing: step.Doing, Title: waitTitle(step.Doing), Limit: st.Limit, By: step.Agent,
+		Tools: map[string]int{}, Marks: []Mark{}, Files: []LiveFile{},
+		Slot: &LiveSlot{Since: step.Slot.Since.UTC(), HeldBy: slotHolders(repo, st.steps(), step.Slot)}}
+	if !step.Since.IsZero() {
+		since := step.Since
+		v.Since = &since
+	}
+	return v
+}
+
+// slotHolders are the steps whose operations hold the agent slots a step
+// waits for (#958): each holder its watcher names that's one of its own
+// steps doing something, and waits for no slot itself. One the status
+// doesn't list, as for a moment while it gives its slot back, is left out.
+func slotHolders(repo string, steps []Step, wait *SlotWait) []Holder {
+	holders := []Holder{}
+	for _, n := range wait.Holders {
+		for _, s := range steps {
+			if s.Issue == n && s.Doing != "" && s.Ended == nil && !waitsForSlot(s) {
+				holders = append(holders, Holder{Repo: repo, Issue: n, Doing: s.Doing})
+				break
+			}
+		}
+	}
+	return holders
 }
 
 // turnOf is when a Codex run's turn came, from the stamp on the first line
