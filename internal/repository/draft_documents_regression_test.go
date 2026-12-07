@@ -78,3 +78,29 @@ func TestDraftDocumentsStopOnGitFailures(t *testing.T) {
 		t.Fatalf("missing blob became an omitted file: %+v, %v", d, err)
 	}
 }
+
+// A draft's references are compared with the source commit's tree, never
+// with a later commit or the working tree, and nothing is read to do it.
+func TestDraftDocumentsKnowCommittedPaths(t *testing.T) {
+	root := repo461(t, nil)
+	commit := commit461(t, root)
+	write461(t, root, "docs/later.md", "Committed after the capture.\n")
+	commit461(t, root)
+	write461(t, root, "docs/worktree.md", "Never committed.\n")
+	d, err := ReadDraftDocuments(t.Context(), root, commit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string][2]bool{
+		"SPEC.md": {true, false}, "tools": {true, true}, "tools/check.sh": {true, false},
+		"docs": {false, false}, "docs/later.md": {false, false}, "docs/worktree.md": {false, false}, "tools/": {false, false},
+	} {
+		if found, directory := d.Committed(name); found != want[0] || directory != want[1] {
+			t.Errorf("Committed(%q) = %v, %v, want %v", name, found, directory, want)
+		}
+	}
+	var none *DraftDocuments
+	if found, _ := none.Committed("SPEC.md"); found {
+		t.Error("a missing capture holds no paths")
+	}
+}
