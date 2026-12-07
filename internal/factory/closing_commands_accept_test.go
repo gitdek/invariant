@@ -167,6 +167,15 @@ func TestClippedPostsKeepClosingCommands(t *testing.T) {
 			want: "\n\nSay what you'd like in a comment, then comment `/invariant revise` to try again.",
 		},
 		{
+			// A revision is refused for a moved base every time, so the post
+			// names the command that drafts afresh (#989).
+			name: "draft refused for a moved base", kind: KindStuck,
+			make: func(m Marker) string { return movedComment(long, "main", m) },
+			want: "\n\nA revision keeps the authority the plan captured, so it would be refused the same way. " +
+				"To draft this issue afresh on `main` as it is now, say what you'd like in a comment, then comment `/invariant solve`. " +
+				"A fresh draft reads the issue and its comments, but not the earlier plan or its answers.",
+		},
+		{
 			name: "unsupported issue", kind: KindUnsupported,
 			make: func(m Marker) string { return unsupportedComment(long, m) },
 			want: "\n\nIf I've misread the issue, say how in a comment, then comment `/invariant revise`.",

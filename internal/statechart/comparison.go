@@ -32,16 +32,37 @@ type ComparisonSnapshot struct {
 }
 
 // Saved sources preserve temporal trace numbers even when their enclosing
-// proposal or receipt is decoded with the ordinary JSON decoder.
+// proposal or receipt is decoded with the ordinary JSON decoder. The decoder
+// that keeps numbers as written copies all it reads, and the sources, which
+// hold no numbers, are usually most of a snapshot. So they're read where they
+// are, and only the parts that can hold a number go through that decoder
+// (#979).
 func (s *ComparisonSnapshot) UnmarshalJSON(data []byte) error {
 	type snapshot ComparisonSnapshot
-	var out snapshot
-	d := json.NewDecoder(bytes.NewReader(data))
-	d.UseNumber()
-	if err := d.Decode(&out); err != nil {
+	var parts struct {
+		snapshot
+		Lock       json.RawMessage `json:"lock"`
+		Chart      json.RawMessage `json:"chart"`
+		Limitation json.RawMessage `json:"limitation"`
+	}
+	if err := json.Unmarshal(data, &parts); err != nil {
 		return err
 	}
-	*s = ComparisonSnapshot(out)
+	out := ComparisonSnapshot(parts.snapshot)
+	for _, part := range []struct {
+		raw  json.RawMessage
+		into any
+	}{{parts.Lock, &out.Lock}, {parts.Chart, &out.Chart}, {parts.Limitation, &out.Limitation}} {
+		if part.raw == nil {
+			continue
+		}
+		d := json.NewDecoder(bytes.NewReader(part.raw))
+		d.UseNumber()
+		if err := d.Decode(part.into); err != nil {
+			return err
+		}
+	}
+	*s = out
 	return nil
 }
 
@@ -109,6 +130,70 @@ func (c *Comparison) HasCompanions() bool {
 func comparisonHash(b []byte) string { return fmt.Sprintf("sha256:%x", sha256.Sum256(b)) }
 func comparisonJSON(x any) []byte    { b, _ := json.Marshal(x); return b }
 func comparisonEqual(a, b any) bool  { return bytes.Equal(comparisonJSON(a), comparisonJSON(b)) }
+
+// A source's texts can run to tens of megabytes, so two records' JSON is
+// compared without encoding them where that gives the same answer (#979).
+// JSON encodes valid UTF-8 one to one: valid texts have the same JSON just
+// when they're the same text. Other text is compared as JSON, which
+// replaces what isn't UTF-8.
+
+// ValidSources reports whether the model, the view, and every include's
+// name and text are valid UTF-8.
+func (s *ComparisonSnapshot) ValidSources() bool {
+	if !utf8.ValidString(s.Model) || !utf8.ValidString(s.View) {
+		return false
+	}
+	for name, text := range s.Includes {
+		if !utf8.ValidString(name) || !utf8.ValidString(text) {
+			return false
+		}
+	}
+	return true
+}
+
+// SameSources reports whether two snapshots hold the same model, view and
+// include texts. No includes and an empty set are the same here, though not
+// in JSON, so WithoutSources keeps which one a snapshot has.
+func SameSources(a, b *ComparisonSnapshot) bool {
+	return a.Model == b.Model && a.View == b.View && maps.Equal(a.Includes, b.Includes)
+}
+
+// WithoutSources is the snapshot with the texts of its model, view and
+// includes left out. It keeps each include's name, and whether it has a set
+// of includes at all.
+func (s ComparisonSnapshot) WithoutSources() ComparisonSnapshot {
+	s.Model, s.View = "", ""
+	if s.Includes != nil {
+		names := make(map[string]string, len(s.Includes))
+		for name := range s.Includes {
+			names[name] = ""
+		}
+		s.Includes = names
+	}
+	return s
+}
+
+// SameComparisonJSON reports whether two comparisons have the same JSON,
+// or returns the error encoding the first one, then the second.
+func SameComparisonJSON(a, b *Comparison) (bool, error) {
+	same := true
+	if a != nil && b != nil && a.Baseline.ValidSources() && a.Candidate.ValidSources() && b.Baseline.ValidSources() && b.Candidate.ValidSources() {
+		same = SameSources(&a.Baseline, &b.Baseline) && SameSources(&a.Candidate, &b.Candidate)
+		x, y := *a, *b
+		x.Baseline, x.Candidate = a.Baseline.WithoutSources(), a.Candidate.WithoutSources()
+		y.Baseline, y.Candidate = b.Baseline.WithoutSources(), b.Candidate.WithoutSources()
+		a, b = &x, &y
+	}
+	x, err := json.Marshal(a)
+	if err != nil {
+		return false, err
+	}
+	y, err := json.Marshal(b)
+	if err != nil {
+		return false, err
+	}
+	return same && bytes.Equal(x, y), nil
+}
 
 // Compare detaches its inputs and compares identities and concrete occurrence
 // multisets. Equal charts make no assertion about behavioral equivalence.
@@ -208,7 +293,12 @@ func (c *Comparison) Validated() (*Comparison, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !comparisonEqual(c, want) {
+	same, err := SameComparisonJSON(c, want)
+	if err != nil {
+		// Evidence that can't be encoded compares as no encoding, as before.
+		same = comparisonEqual(c, want)
+	}
+	if !same {
 		return nil, fmt.Errorf("comparison evidence is stale or damaged; check the captured baseline and candidate again")
 	}
 	return want, nil

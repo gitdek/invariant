@@ -372,7 +372,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ['1/2', '2/2']
+        # Three shards, dealt by cost: internal/verify's share alone took 15
+        # to 19 minutes of its 20 in two, and over them on a slow runner
+        # (#990).
+        shard: ['1/3', '2/3', '3/3']
     steps:
       - uses: actions/checkout@v7
         with:

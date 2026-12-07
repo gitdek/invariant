@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/gitdek/invariant/internal/toolchain"
@@ -59,7 +60,12 @@ var builtinBudgets = map[string]sandboxBudget{
 	"internal/verify":   {SandboxVerifyTimeout, SandboxVerifyShardTimeout},
 	"internal/factory":  {SandboxLongTimeout, SandboxLongShardTimeout},
 	"internal/plumbing": {SandboxLongTimeout, SandboxLongShardTimeout},
-	// Since #944 its suite takes more than ten minutes in the sandbox (#968).
+	// Since #968, which took #963's check for one that ran out of time. The
+	// kernel had killed it at the container's memory limit (#979). The
+	// package's whole check took 1 minute 33 seconds on 2026-12-07, but with
+	// its heaviest tests together its container still filled its 4 GiB and
+	// swapped 2.9 GiB, and seven times that check, the margin the table
+	// gives internal/factory, is within a minute of the ordinary twelve.
 	"internal/dashboard": {SandboxLongTimeout, SandboxLongShardTimeout},
 }
 
@@ -74,6 +80,14 @@ func PlanCheckToolTimeout() time.Duration {
 	}
 	return longest + SandboxStartupAllowance + SandboxCleanupAllowance
 }
+
+// sandboxMemory is the memory a check's container may use, as Docker's
+// --memory takes it, and sandboxMemoryWords is the same limit as a person
+// reads it. The runner names it when the kernel kills a process (#979).
+const (
+	sandboxMemory      = "4g"
+	sandboxMemoryWords = "4 GiB"
+)
 
 //go:embed sandbox_runner.py
 var sandboxRunner string
@@ -131,8 +145,10 @@ type Sandbox struct {
 }
 
 // TestResult identifies a test independently of other packages and phases.
-// Status is passed, failed, skipped, refused, running, or not_run; Shard identifies
-// one of the eight queue workers in the ordinary test phase.
+// Status is passed, failed, skipped, refused, running, killed, or not_run;
+// Shard identifies one of the eight queue workers in the ordinary test phase.
+// A killed test's process ended by a signal the runner didn't send, which
+// one of Result's Killed says.
 type TestResult struct {
 	Package string `json:"package"`
 	Name    string `json:"name"`
@@ -169,8 +185,12 @@ type Result struct {
 	Interrupted      bool
 	TimedOut         bool // a phase exhausted its budget before the whole-run deadline
 	TestResults      []TestResult
-	CommandResults   []CommandResult // non-nil for captured repository checks
-	Problems         []string        // phase, build and worker failures retained in summaries
+	// Killed is every process of the run that a signal the runner didn't
+	// send ended, such as a test binary the kernel killed when the
+	// container ran out of memory (#979).
+	Killed         []Kill
+	CommandResults []CommandResult // non-nil for captured repository checks
+	Problems       []string        // phase, build and worker failures retained in summaries
 	// RunBudget and TestBudget are the limits the check ran under: its
 	// whole run's and its shared test phase's, after any shorter override
 	// (#487). Zero where no check started.
@@ -182,9 +202,75 @@ type Result struct {
 	AcceptanceOnly bool
 }
 
+// Kill is a process of a check that ended by a signal the runner didn't
+// send. Inside the container that is the kernel, which kills with SIGKILL
+// when the container's processes reach its memory limit (#979).
+type Kill struct {
+	Phase   string `json:"phase"`
+	Program string `json:"program"`
+	// Package, Name and Shard are the test the process ran, if it ran one.
+	Package    string `json:"package,omitempty"`
+	Name       string `json:"name,omitempty"`
+	Shard      int    `json:"shard,omitempty"`
+	Signal     int    `json:"signal"`
+	SignalName string `json:"signal_name,omitempty"`
+	// MemoryLimit is the container's, as a person reads it.
+	MemoryLimit string `json:"memory_limit,omitempty"`
+	// OutOfMemory says the container's count of processes the kernel
+	// killed for memory rose while the process ran.
+	OutOfMemory bool `json:"out_of_memory,omitempty"`
+}
+
+// String says what was killed, by which signal, and, for SIGKILL, the
+// memory limit that is its usual cause.
+func (k Kill) String() string {
+	s := k.words()
+	if rest, ok := strings.CutPrefix(s, "the "); ok {
+		s = "The " + rest
+	}
+	return s + "."
+}
+
+// words is String in the middle of a sentence.
+func (k Kill) words() string {
+	var what string
+	switch {
+	case k.Name != "" && k.Program == "test2json":
+		what = "test2json, reading the output of " + k.Package + "/" + k.Name + ","
+	case k.Name != "":
+		what = "the test binary running " + k.Package + "/" + k.Name
+	default:
+		what = k.Program + ", in the " + k.Phase + " phase,"
+	}
+	if k.Shard != 0 {
+		what = strings.TrimSuffix(what, ",") + fmt.Sprintf(" in shard %d", k.Shard)
+		if strings.HasPrefix(what, "test2json") {
+			what += ","
+		}
+	}
+	signal := fmt.Sprintf("signal %d", k.Signal)
+	if k.SignalName != "" {
+		signal += " (" + k.SignalName + ")"
+	}
+	limit := "the container's memory limit"
+	if k.MemoryLimit != "" {
+		limit = "the container's " + k.MemoryLimit + " memory limit"
+	}
+	s := what + " was killed by " + signal
+	switch {
+	case k.OutOfMemory:
+		s += ": the kernel killed it when the sandbox's processes reached " + limit
+	case k.Signal == int(syscall.SIGKILL):
+		s += ", which the runner didn't send; the kernel sends it when the sandbox's processes reach " + limit
+	default:
+		s += ", which the runner didn't send"
+	}
+	return s
+}
+
 // Passed says whether everything passed.
 func (r Result) Passed() bool {
-	if r.DeadlineExceeded || r.Interrupted || r.TimedOut || len(r.Problems) > 0 || len(r.Gofmt) > 0 {
+	if r.DeadlineExceeded || r.Interrupted || r.TimedOut || len(r.Killed) > 0 || len(r.Problems) > 0 || len(r.Gofmt) > 0 {
 		return false
 	}
 	if r.CommandResults == nil && (!r.Vet || !r.Tests) {
@@ -401,7 +487,8 @@ func (s Sandbox) run(ctx context.Context, root string, plan *Plan, started time.
 		ShardTimeout   float64  `json:"shard_timeout"`
 		Workers        int      `json:"workers"`
 		AcceptanceOnly bool     `json:"acceptance_only"`
-	}{pkgs, formatted, added, plan.Tests, float64(deadline.UnixNano()) / 1e9, budget.tests.Seconds(), SandboxShards, s.acceptanceOnly}
+		MemoryLimit    string   `json:"memory_limit"`
+	}{pkgs, formatted, added, plan.Tests, float64(deadline.UnixNano()) / 1e9, budget.tests.Seconds(), SandboxShards, s.acceptanceOnly, sandboxMemoryWords}
 	data, err := json.Marshal(config)
 	if err != nil {
 		return Result{}, err
@@ -417,7 +504,7 @@ func (s Sandbox) run(ctx context.Context, root string, plan *Plan, started time.
 	// for every one. The repository's tests make hundreds of commits, and a
 	// run of them outlived the agent's 15-minute tool limit (#100). Named
 	// localhost, the container resolves itself at once.
-	args := []string{"run", "--rm", "--init", "--network", "none", "--hostname", "localhost", "--memory", "4g", "--pids-limit", "1024",
+	args := []string{"run", "--rm", "--init", "--network", "none", "--hostname", "localhost", "--memory", sandboxMemory, "--pids-limit", "1024",
 		"-e", "GOTOOLCHAIN=local", "-e", "GOFLAGS=-mod=readonly -p=1", "-e", "GOMAXPROCS=2", "-e", "GOPROXY=off", "-e", "HOME=/tmp",
 		"-e", "CGO_ENABLED=0", "-e", "GOMODCACHE=/gomod", "-e", "GOCACHE=/gocache",
 		"-e", "GOFMT_FILES=" + strings.Join(formatted, " "), "-e", "TEST_PKGS=" + strings.Join(pkgs, " "),
@@ -640,8 +727,13 @@ func parse(out string, plan *Plan) Result {
 		}
 		var event struct {
 			TestResult
-			Kind    string `json:"kind"`
-			Message string `json:"message"`
+			Kind       string `json:"kind"`
+			Message    string `json:"message"`
+			Program    string `json:"program"`
+			Signal     int    `json:"signal"`
+			SignalName string `json:"signal_name"`
+			Memory     string `json:"memory_limit"`
+			OOM        bool   `json:"out_of_memory"`
 		}
 		if json.Unmarshal([]byte(data), &event) != nil {
 			continue
@@ -657,6 +749,9 @@ func parse(out string, plan *Plan) Result {
 			}
 		case "interrupted":
 			r.Interrupted = true
+		case "killed":
+			r.Killed = append(r.Killed, Kill{Phase: event.Phase, Program: event.Program, Package: event.Package, Name: event.Name, Shard: event.Shard,
+				Signal: event.Signal, SignalName: event.SignalName, MemoryLimit: event.Memory, OutOfMemory: event.OOM})
 		case "timeout":
 			r.TimedOut = true
 		case "problem":
@@ -679,7 +774,7 @@ func parse(out string, plan *Plan) Result {
 				continue
 			}
 			switch event.Status {
-			case "passed", "failed", "skipped", "refused", "running", "not_run":
+			case "passed", "failed", "skipped", "refused", "running", "killed", "not_run":
 				key := event.Phase + "\x00" + event.Package + "\x00" + event.Name
 				results[key] = event.TestResult
 			}
@@ -742,6 +837,11 @@ func (r Result) Summary() string {
 		b.WriteString("Everything passed: gofmt, go vet, the tests of every package the change touches, and every acceptance test.\n")
 		b.WriteString(r.budgetLines())
 	default:
+		// A kill is said first, as what it was: not an interruption, an
+		// unfinished test or a budget running out (#979).
+		for _, k := range r.Killed {
+			fmt.Fprintln(&b, k)
+		}
 		if r.DeadlineExceeded {
 			b.WriteString("The sandbox deadline expired; partial results follow.\n")
 		}
@@ -755,7 +855,9 @@ func (r Result) Summary() string {
 		if !r.Vet {
 			b.WriteString("go vet failed.\n")
 		}
-		if !r.Tests {
+		if !r.Tests && len(r.Killed) > 0 {
+			b.WriteString("Some tests failed, were killed, or didn't build.\n")
+		} else if !r.Tests {
 			b.WriteString("Some tests failed, or didn't build.\n")
 		}
 		if f := r.Failing(); len(f) > 0 {

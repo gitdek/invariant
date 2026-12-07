@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -38,7 +39,10 @@ func TestMain(m *testing.M) {
 	}
 	s397Status(t, c.Run, "pending", "TestNeedsChange", "test", "failed")
 	s397Status(t, c.Run, "pending", "TestNeedsChange", "accept", "failed")
-	if c.Problem == "" || !c.Run.Interrupted || c.Run.DeadlineExceeded {
+	// The signal is said as the kill it is, with the container's memory
+	// limit, not as an interruption (#979).
+	if c.Problem == "" || c.Run.Interrupted || c.Run.DeadlineExceeded || len(c.Run.Killed) != 1 || c.Run.Killed[0].Phase != "accept" ||
+		c.Run.Killed[0].Signal != 9 || !strings.Contains(c.Problem, "TestNeedsChange was killed by signal 9 (SIGKILL)") || !strings.Contains(c.Problem, "4 GiB memory limit") {
 		t.Errorf("a completed failure must not hide the acceptance process's later signal: problem=%q result=%+v", c.Problem, c.Run)
 	}
 }

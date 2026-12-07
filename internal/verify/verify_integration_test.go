@@ -7,13 +7,18 @@
 package verify
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/gitdek/invariant/internal/gobra"
 	"github.com/gitdek/invariant/internal/toolchain"
 )
 
@@ -291,5 +296,72 @@ func TestNaginiRefusesACoreThatImportsItsPackage(t *testing.T) {
 	}
 	if !r.Build.Passed || !r.Conformance.Passed {
 		t.Error("the tests and conformance pass, since the root helper.py binds where the code runs; only the refusal fails the gate")
+	}
+}
+
+// gobraWrittenOptions is a core from #974's review that passes Gobra an
+// option in an ordinary comment. The option switches Gobra's termination
+// check off, so a pure function that never ends ensures false, and G, which
+// calls it, proves assert false.
+const gobraWrittenOptions = `// +gobra
+// ##(--disablePureFunctsTerminationRequirement)
+
+package p
+
+//@ ensures false
+//@ pure
+func Loop(n int) bool { return Loop(n) }
+
+func G() {
+	x := Loop(0)
+	_ = x
+	//@ assert false
+}
+`
+
+// The pinned Gobra adds every ##(…) on a line of a file it reads to its own
+// options, wherever it is (#974). Given the core above with gobra.Run's
+// arguments, Gobra finds 0 errors, and gobra.Run would count that as a
+// pass. A pin that stops reading the options, or reads them another way,
+// fails here: look for what it reads now, and refuse that too. The gate's
+// Go verifier refuses the same file before Gobra runs, so the code check
+// fails and names both functions as ones Gobra never saw.
+func Test974GobraOptionsWrittenInAFileAreRefused(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "p.go"), []byte(gobraWrittenOptions), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// The pinned Gobra, run as gobra.Run runs it, without the refusal. The
+	// report directory is removed as gobra.Run removes its own.
+	report, err := os.MkdirTemp("", "invariant-gobra-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(report)
+	var out bytes.Buffer
+	cmd := toolchain.Docker(t.Context(), "run", "--rm", "--network", "none", "--platform", "linux/amd64", "-v", dir+":/work:ro", "-v", report+":/report", toolchain.GobraImage,
+		"--overflow", "--packageTimeout", strconv.FormatFloat(gobra.PackageTimeout.Seconds(), 'f', -1, 64)+"s", "-g", "/report", "-i", "/work/p.go")
+	cmd.Stdout, cmd.Stderr = &out, &out
+	code := 0
+	if err := cmd.Run(); err != nil {
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) {
+			t.Fatalf("running Gobra: %v\n%s", err, out.String())
+		}
+		code = exit.ExitCode()
+	}
+	if r, err := gobra.ParseRun(dir, out.String(), nil, code); err != nil || !r.Passed || !strings.Contains(out.String(), "Gobra found 0 errors") {
+		t.Fatalf("the pinned Gobra no longer proves the core with the option written in it (exit %d, %v): look for how it reads options now, and refuse that too\n%s", code, err, out.String())
+	}
+	// The gate's Go verifier refuses the file before Gobra runs. Its image
+	// doesn't exist, so a run couldn't pass unnoticed.
+	got, err := Go{GobraImage: "invariant-974-never-run"}.Verify(t.Context(), dir)
+	want := []string{"p.go:2: refused before Gobra runs: ##( passes options to Gobra, which can switch its checks off, so the gate refuses it anywhere in a file Gobra reads"}
+	if err != nil || got.Passed || !reflect.DeepEqual(got.Errors, want) {
+		t.Fatalf("got %+v, %v; want only the refusal %q", got, err, want)
+	}
+	if len(got.Functions) != 0 || got.Overflow || !reflect.DeepEqual(got.Unverified, []string{"Loop", "G"}) {
+		t.Errorf("functions = %v, overflow checked = %v, unverified = %v; Gobra never saw the core", got.Functions, got.Overflow, got.Unverified)
 	}
 }

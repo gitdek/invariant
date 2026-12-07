@@ -510,6 +510,17 @@ func (r *review799FlakyRepo) Run(ctx context.Context, issue int, step string) (R
 	return r.Repo.Run(ctx, issue, step)
 }
 
+// Runs looks up several records at once, so it fails as a whole when any
+// of them would (#892).
+func (r *review799FlakyRepo) Runs(ctx context.Context, issue int, steps []string) (map[string]RunRecord, error) {
+	for _, step := range steps {
+		if r.fail != nil && r.fail(issue, step) {
+			return nil, errors.New("git ls-remote: transient network failure")
+		}
+	}
+	return r.Repo.Runs(ctx, issue, steps)
+}
+
 // A build that has finished isn't lost to one failed lookup of a saved
 // record. Asking whether a later post superseded the build reads every
 // saved record on the issue, between the agent's run and the store of its

@@ -106,6 +106,12 @@ func Check(ctx context.Context, ws, repo string, s Sandbox) (*Checked, error) {
 	}
 	var passing []string
 	var unfinished []string
+	killed := map[string]bool{}
+	for _, k := range c.Run.Killed {
+		if k.Phase == "accept" && k.Name != "" {
+			killed[k.Package+"\x00"+k.Name] = true
+		}
+	}
 	for _, t := range plan.Tests {
 		passed := c.Run.Accepted[t.File+":"+t.Name]
 		// Legacy results have only Accepted. Structured runs distinguish a
@@ -114,14 +120,17 @@ func Check(ctx context.Context, ws, repo string, s Sandbox) (*Checked, error) {
 		if c.Run.TestResults != nil || c.Run.CommandResults != nil || s.Repository != nil {
 			status := "not_run"
 			reason := ""
+			pkg := ""
 			for _, result := range c.Run.TestResults {
 				if result.Phase == "accept" && result.identity() == t.Identity() {
 					status = result.Status
 					reason = result.Reason
+					pkg = result.Package
 					break
 				}
 			}
-			if status != "failed" && status != "passed" {
+			// A killed test is said with its kill, below (#979).
+			if status != "failed" && status != "passed" && !(status == "killed" && killed[pkg+"\x00"+t.Name]) {
 				detail := status
 				if reason != "" {
 					detail += ": " + reason
@@ -146,6 +155,9 @@ func Check(ctx context.Context, ws, repo string, s Sandbox) (*Checked, error) {
 	}
 	if c.Run.Interrupted {
 		problems = append(problems, "the sandbox was interrupted, so this run cannot establish that the acceptance tests fail on the code as it is")
+	}
+	for _, k := range c.Run.Killed {
+		problems = append(problems, k.words()+", so this run cannot establish that the acceptance tests fail on the code as it is")
 	}
 	if len(unfinished) > 0 {
 		problems = append(problems, fmt.Sprintf("these acceptance tests did not complete with failure evidence: %s", strings.Join(unfinished, ", ")))
