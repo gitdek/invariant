@@ -1,0 +1,77 @@
+package main
+
+// What both Go compiler helpers leave to the compiler: the built-in check's
+// and a configured repository's are each built with this file beside them,
+// so a plan's acceptance tests are judged the same way on both paths (#858,
+// #859).
+
+import (
+	"encoding/json"
+	"fmt"
+	"go/ast"
+	"go/token"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+)
+
+// compilerOnly lists what type analysis can't check in a test file: a
+// compiler directive other than a build constraint, and a function with no
+// body. Only the compiler can say whether either is right, and a
+// neighboring API error can't hide them.
+func compilerOnly(positions *token.FileSet, file *ast.File) []string {
+	var found []string
+	for _, comments := range file.Comments {
+		for _, comment := range comments.List {
+			if strings.HasPrefix(comment.Text, "//go:") && !strings.HasPrefix(comment.Text, "//go:build ") {
+				found = append(found, fmt.Sprintf("%s: test compiler directive is outside API attribution: %s", positions.Position(comment.Pos()), comment.Text))
+			}
+		}
+	}
+	for _, decl := range file.Decls {
+		if fn, ok := decl.(*ast.FuncDecl); ok && fn.Body == nil {
+			found = append(found, fmt.Sprintf("%s: test function has no body", positions.Position(fn.Pos())))
+		}
+	}
+	return found
+}
+
+// compileStanding compiles the package's tests as they stand, with the
+// build flags given and without the acceptance files, which an overlay
+// hides from the go command. A package that compiles has had every
+// directive in those tests checked by the compiler. Nothing it builds is
+// kept or run.
+func compileStanding(flags []string, path string, acceptance map[string]bool) error {
+	hidden := map[string]string{}
+	for name := range acceptance {
+		hidden[name] = ""
+	}
+	data, err := json.Marshal(map[string]any{"Replace": hidden})
+	if err != nil {
+		return err
+	}
+	overlay, err := os.CreateTemp("", "standing-tests-*.json")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(overlay.Name())
+	_, err = overlay.Write(data)
+	if closed := overlay.Close(); err == nil {
+		err = closed
+	}
+	if err != nil {
+		return err
+	}
+	args := append([]string{"test", "-c", "-vet=off", "-o", os.DevNull, "-overlay", overlay.Name()}, flags...)
+	cmd := exec.Command(filepath.Join(runtime.GOROOT(), "bin", "go"), append(args, path)...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		const most = 2000
+		if len(out) > most {
+			out = out[:most]
+		}
+		return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}

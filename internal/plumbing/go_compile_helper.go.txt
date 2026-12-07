@@ -196,6 +196,8 @@ func analyze(in request, out *report) error {
 	var production, internal, external []*ast.File
 	sources := map[string][]byte{}
 	productionFiles := map[string]bool{}
+	// What type analysis can't check in the test files the plan didn't write.
+	var standing []string
 	for group, names := range [][]string{pkg.GoFiles, pkg.TestGoFiles, pkg.XTestGoFiles} {
 		for _, base := range names {
 			if filepath.Base(base) != base || !strings.HasSuffix(base, ".go") {
@@ -222,18 +224,16 @@ func analyze(in request, out *report) error {
 				return errors.New("included source has a different package")
 			}
 			if group != 0 {
-				for _, comments := range parsed.Comments {
-					for _, comment := range comments.List {
-						if strings.HasPrefix(comment.Text, "//go:") && !strings.HasPrefix(comment.Text, "//go:build ") {
-							return errors.New("test compiler directives are outside conservative attribution")
-						}
-					}
+				// Compiler-only directives and bodyless declarations need the
+				// compiler's validation. Nothing has compiled the pinned file,
+				// so one there is refused. A test file the plan didn't write is
+				// the compiler's to check, below, as the built-in check's is
+				// (#858, #859): standing.go, built beside this file, does both.
+				unchecked := compilerOnly(positions, parsed)
+				if len(unchecked) != 0 && name == in.File {
+					return errors.New(unchecked[0])
 				}
-				for _, decl := range parsed.Decls {
-					if fn, ok := decl.(*ast.FuncDecl); ok && fn.Body == nil {
-						return errors.New("included test function has no body")
-					}
-				}
+				standing = append(standing, unchecked...)
 			}
 			switch group {
 			case 0:
@@ -248,6 +248,18 @@ func analyze(in request, out *report) error {
 	}
 	if string(sources[in.File]) != in.Source {
 		return errors.New("pinned file is not included unchanged")
+	}
+	// The package's tests without the pinned file, with the invocation's own
+	// build flags, offline as every command here is. If they compile, the
+	// compiler has checked every directive in them.
+	if len(standing) != 0 {
+		pinnedFile, err := filepath.Abs(in.File)
+		if err != nil {
+			return err
+		}
+		if err := compileStanding(in.Flags, in.Package, map[string]bool{pinnedFile: true}); err != nil {
+			return fmt.Errorf("%s; the package's tests don't compile without the pinned file, so the compiler hasn't checked it: %v", standing[0], err)
+		}
 	}
 	// Test-package setup spans internal and external tests. Let the prepared
 	// toolchain validate it before a compiler failure can supply authority.
