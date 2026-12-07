@@ -26,6 +26,10 @@ func (e *ReadError) Unwrap() error { return e.Err }
 // Read computes explanatory evidence from the same source snapshot and lock
 // as the model check. A limitation never carries a partial chart.
 func Read(ctx context.Context, runner GraphDumper, dir, module string, lock project.Lock, view []byte, states int64, bugs ...BugCheck) (result *Result, limitation *Limitation, failure error) {
+	return read(ctx, runner, dir, module, lock, view, states, MaxConcreteStates, bugs...)
+}
+
+func read(ctx context.Context, runner GraphDumper, dir, module string, lock project.Lock, view []byte, states int64, capacity int, bugs ...BugCheck) (result *Result, limitation *Limitation, failure error) {
 	defer func() {
 		if cause := context.Cause(ctx); cause != nil {
 			result, limitation, failure = nil, nil, cause
@@ -54,7 +58,7 @@ func Read(ctx context.Context, runner GraphDumper, dir, module string, lock proj
 		return nil, nil, fmt.Errorf("reader graph: reachable count differs from the model check")
 	}
 	source := Source{Module: graph.Module, Config: cloneConfig(graph.Config), Tool: graph.Tool, TLC: graph.Run.Version}
-	if int64(graph.StateCount) != states {
+	if states >= 0 && int64(graph.StateCount) != states {
 		return nil, nil, &ReadError{Source: source, Err: fmt.Errorf("reader graph: reachable count differs from the model check")}
 	}
 	in := Input{Graph: *graph, Lock: lock}
@@ -64,6 +68,9 @@ func Read(ctx context.Context, runner GraphDumper, dir, module string, lock proj
 	invariants, err := validateLock(*graph, lock)
 	if err != nil {
 		return nil, nil, &ReadError{Source: source, Err: err}
+	}
+	if capacity == MaxStates && graph.StateCount > capacity {
+		return nil, nil, fmt.Errorf("display exploration has %d concrete states, exceeding %d", graph.StateCount, capacity)
 	}
 	for i := range bugs {
 		if bugs[i].Source.Tool == (tlc.GraphTool{}) && bugs[i].Source.TLC == "" {

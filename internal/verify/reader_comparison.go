@@ -176,6 +176,9 @@ func (r *Reader) SVG() (string, error) {
 		return "", nil
 	}
 	if r.Comparison == nil && r.ComparisonDiagnostic == nil && r.ComparisonRef == nil {
+		if r.Display != nil {
+			return r.displaySVG()
+		}
 		if r.Chart == nil {
 			if r.Limitation != nil {
 				return r.Limitation.SVG()
@@ -206,6 +209,14 @@ func (r *Reader) SVG() (string, error) {
 			return "", err
 		}
 		parts = append(parts, title, svg)
+	} else if r.Display != nil {
+		svg, err := r.displaySVG()
+		if err != nil {
+			return "", err
+		}
+		if svg != "" {
+			parts = append(parts, svg)
+		}
 	} else if r.Limitation != nil {
 		text := fmt.Sprintf("Final model too_large: %d states, capacity %d.", r.Limitation.Actual, r.Limitation.Limit)
 		if r.Limitation.Kind != "" {
@@ -231,4 +242,18 @@ func (r *Reader) SVG() (string, error) {
 		parts = append(parts, svg)
 	}
 	return statechart.StackSVG(parts...)
+}
+
+// Smaller charts carry the option scope themselves. A selected path has no
+// chart, so its standalone image takes that context from the checked reader.
+func (r *Reader) displaySVG() (string, error) {
+	svg, err := r.Display.SVG()
+	if err != nil || svg == "" || r.Preview.IsZero() || r.Display.Chart != nil {
+		return svg, err
+	}
+	scope, err := statechart.TextSVG([]string{r.Preview.Description()})
+	if err != nil {
+		return "", err
+	}
+	return statechart.StackSVG(scope, svg)
 }

@@ -15,7 +15,7 @@ const noReader = "\nNo reader chart is available. Supply .invariant/view.json an
 // Rendering is read-only, including for reports decoded from older archives.
 // An undrawable supplied chart produces a diagnostic copy, never a partial chart.
 func renderReader(r *verify.Reader) (*verify.Reader, string) {
-	if r == nil || (r.Chart == nil && r.Comparison == nil && (r.Limitation == nil || len(r.Limitation.BugPaths) == 0)) {
+	if r == nil || (r.Chart == nil && !r.Display.Drawable() && r.Comparison == nil && (r.Limitation == nil || len(r.Limitation.BugPaths) == 0)) {
 		return r, ""
 	}
 	svg, err := r.SVG()
@@ -24,6 +24,7 @@ func renderReader(r *verify.Reader) (*verify.Reader, string) {
 	}
 	copyReader := *r
 	copyReader.Chart, copyReader.Limitation, copyReader.Fingerprint = nil, nil, ""
+	copyReader.Display = nil
 	copyReader.Unavailable = &verify.ReaderDiagnostic{Code: "reader_render", Message: err.Error()}
 	if r.Chart != nil {
 		copyReader.Unavailable.Source = &r.Chart.Report.Source
@@ -54,7 +55,15 @@ func readerMarkdown(r *verify.Reader) string {
 		b.WriteString("\n" + statechart.TableLiteral(r.Preview.Description()) + "\n")
 	}
 	b.WriteString("\n**Reader chart**\n\n")
-	if d := r.Unavailable; d != nil {
+	if r.Display != nil {
+		if r.Limitation != nil {
+			b.WriteString("Original full chart unavailable (too_large).\n\n")
+		}
+		if d := r.Unavailable; d != nil {
+			fmt.Fprintf(&b, "Original chart unavailable (%s): %s\n", tlcCheckLiteral(d.Code), statechart.TableLiteral(d.Message))
+		}
+		b.WriteString(r.Display.Markdown())
+	} else if d := r.Unavailable; d != nil {
 		fmt.Fprintf(&b, "No reader chart is available (%s): %s\n", tlcCheckLiteral(d.Code), statechart.TableLiteral(d.Message))
 	} else if l := r.Limitation; l != nil {
 		b.WriteString(statechart.BoundsMarkdown(l.Source.Config.Constants))

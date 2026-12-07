@@ -29,6 +29,7 @@ type ComparisonSnapshot struct {
 	Lock       project.Lock      `json:"lock"`
 	Chart      *Result           `json:"chart,omitempty"`
 	Limitation *Limitation       `json:"limitation,omitempty"`
+	Display    *Display          `json:"display,omitempty"`
 }
 
 // Saved sources preserve temporal trace numbers even when their enclosing
@@ -232,10 +233,16 @@ func Compare(baseline, candidate ComparisonSnapshot) (*Comparison, error) {
 	if c.BoundsChanged {
 		c.Scope = "Bounds differ: changes describe the displayed scope of each complete bounded exploration, not a common checking scope."
 	}
-	if a.Limitation != nil || b.Limitation != nil {
+	if a.Display != nil || b.Display != nil {
+		c.Scope = "Original checking and display scopes are retained separately. At least one full graph is unavailable; smaller charts and selected paths cannot establish added or removed behavior."
+	}
+	if a.Chart == nil || b.Chart == nil {
 		c.Unavailable = &ComparisonUnavailable{Code: "too_large", Message: "Comparison unavailable: at least one complete exploration exceeds 500 states. No empty or partial graph is substituted; mappings and hiding for that source were not evaluated."}
 		if a.Limitation != nil && a.Limitation.Kind != "" || b.Limitation != nil && b.Limitation.Kind != "" {
 			c.Unavailable.Message = "Comparison unavailable: a complete source exceeds a reader work, projection or evidence limit. No partial delta is substituted."
+		}
+		if a.Display != nil || b.Display != nil {
+			c.Unavailable.Message = "Comparison unavailable: at least one side lacks its full graph. Both display modes and scopes are retained; no partial delta is substituted."
 		}
 	} else {
 		c.Visible = compareCharts(a.Chart, b.Chart, false)
@@ -259,6 +266,11 @@ func Compare(baseline, candidate ComparisonSnapshot) (*Comparison, error) {
 			c.Unavailable = &ComparisonUnavailable{Code: "too_large", Volume: l, Message: "Comparison evidence exceeds its complete output budget. Independently checked sources are retained; no partial delta is shown. " + l.Description()}
 			c.Fingerprint = ""
 			c.Fingerprint = comparisonHash(comparisonJSON(c))
+		}
+	}
+	if chart == nil && (a.Display != nil || b.Display != nil) {
+		if err := checkDisplayVolume(c, c.Markdown, c.svg); err != nil {
+			return nil, err
 		}
 	}
 	return c, nil
@@ -337,6 +349,17 @@ func canonicalSnapshot(s ComparisonSnapshot, checked *ComparisonSnapshot) (Compa
 	}
 	if (s.Kind != "proposal" && s.Kind != "ratification") || s.Name == "" || s.Model == "" || s.View == "" || (s.Chart == nil) == (s.Limitation == nil) {
 		return s, fmt.Errorf("requires named source, model, view and exactly one checked chart or limitation")
+	}
+	if s.Display != nil {
+		if s.Chart != nil || !comparisonEqual(s.Display.BugPaths, s.Limitation.BugPaths) {
+			return s, fmt.Errorf("display conflicts with original evidence")
+		}
+		if !comparisonEqual(s.Display.Source, s.Limitation.Source) {
+			return s, fmt.Errorf("display original source differs from its limitation")
+		}
+		if err := s.Display.Validate(s.Module, s.Lock, BugSourceSnapshot(s.Model, s.View, s.Includes), []byte(s.View)); err != nil {
+			return s, err
+		}
 	}
 	if strings.IndexFunc(s.Name, func(r rune) bool { return !unicode.IsGraphic(r) }) >= 0 {
 		return s, fmt.Errorf("source name is not printable")
@@ -527,6 +550,9 @@ func (c *Comparison) reportLines() []string {
 			id, side = c.CandidateIdentity, "Candidate"
 		}
 		out = append(out, side+": "+s.Name, "Model: "+id.ModelSHA256, "View: "+id.ViewSHA256, "Lock: "+id.LockSHA256, "Proposal: "+id.ProposalHash)
+		if c.Baseline.Display != nil || c.Candidate.Display != nil {
+			out = append(out, s.displayLines()...)
+		}
 		for _, name := range slices.Sorted(maps.Keys(id.Includes)) {
 			out = append(out, "Include "+name+": "+id.Includes[name])
 		}
@@ -650,12 +676,16 @@ func (c *Comparison) Markdown() string {
 		}
 		b.WriteString(literal + "\n\n")
 	}
-	if c.Candidate.Chart != nil {
+	if c.Candidate.Display != nil {
+		b.WriteString("Candidate display:\n\n" + c.Candidate.Display.Markdown())
+	} else if c.Candidate.Chart != nil {
 		b.WriteString("Complete candidate chart:\n\n" + c.Candidate.Chart.Markdown())
 	} else if c.Candidate.Limitation != nil {
 		b.WriteString(comparisonPathsMarkdown("Candidate", c.Candidate.Limitation.BugPaths))
 	}
-	if c.Baseline.Chart != nil {
+	if c.Baseline.Display != nil {
+		b.WriteString("Baseline display:\n\n" + c.Baseline.Display.Markdown())
+	} else if c.Baseline.Chart != nil {
 		b.WriteString(comparisonPathsMarkdown("Baseline", c.Baseline.Chart.Report.BugPaths))
 	} else if c.Baseline.Limitation != nil {
 		b.WriteString(comparisonPathsMarkdown("Baseline", c.Baseline.Limitation.BugPaths))
@@ -691,6 +721,15 @@ func (c *Comparison) CompactMarkdown() string {
 			side = "Candidate"
 		}
 		fmt.Fprintf(&b, "%s: %s\n\n%s", side, TableLiteral(s.Name), BoundsMarkdown(s.Lock.Bounds))
+		if c.Baseline.Display != nil || c.Candidate.Display != nil {
+			for _, line := range s.displayLines() {
+				b.WriteString(TableLiteral(line) + "\n\n")
+			}
+		}
+		if s.Display != nil {
+			b.WriteString(s.Display.CompactMarkdown())
+			continue
+		}
 		if l := s.Limitation; l != nil {
 			b.WriteString(l.Description() + "\n\n")
 			b.WriteString(compactPathsMarkdown(side, l.BugPaths))

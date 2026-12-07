@@ -58,6 +58,9 @@ func (r *Reader) BugPaths() []statechart.BugPath {
 	if r == nil {
 		return nil
 	}
+	if r.Display != nil {
+		return r.Display.BugPaths
+	}
 	if r.Chart != nil {
 		return r.Chart.Report.BugPaths
 	}
@@ -76,7 +79,9 @@ func (r *Report) ValidateReaderBugs(lock project.Lock, view []byte) error {
 	}
 	rr := r.Reader
 	source := statechart.Source{}
-	if rr.Chart != nil {
+	if rr.Display != nil {
+		source = rr.Display.Source
+	} else if rr.Chart != nil {
 		source = rr.Chart.Report.Source
 	} else {
 		source = rr.Limitation.Source

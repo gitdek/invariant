@@ -572,6 +572,9 @@ func TestReader615CapacityAndDiagnostics(t *testing.T) {
 		if got.Limitation == nil || got.Limitation.Code != "too_large" || got.Limitation.Actual != 501 || got.Limitation.Limit != 500 || got.Limitation.Source.Config.Constants["Limit"] != "500" || got.Limitation.Source.Tool.JarSHA256 == "" {
 			t.Fatalf("missing explicit size/provenance report: %+v", got)
 		}
+		if r.Reader.Display == nil || r.Reader.Display.Mode != "paths_only" || r.Reader.Display.Original.Coverage != "complete" {
+			t.Fatal("fresh unavailable chart lost its display scope")
+		}
 		md := receipt.Markdown(r)
 		for _, word := range []string{"501", "500", "too_large"} {
 			if !strings.Contains(md, word) {

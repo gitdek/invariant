@@ -28,6 +28,7 @@ type Reader struct {
 	Version          int                           `json:"version"`
 	Fingerprint      string                        `json:"fingerprint"`
 	Chart            *statechart.Result            `json:"chart,omitempty"`
+	Display          *statechart.Display           `json:"display,omitempty"`
 	Limitation       *ReaderLimitation             `json:"limitation,omitempty"`
 	Comparison       *statechart.Comparison        `json:"comparison,omitempty"`
 	ComparisonRef    *statechart.EvidenceReference `json:"comparison_ref,omitempty"`
@@ -738,6 +739,7 @@ func (p *Proposal) computeReader(ctx context.Context, dir string, tc toolchain.T
 	runner := tlc.Runner{Image: tc.JavaImage, Jar: tc.TLCJar}
 	var chart *statechart.Result
 	var limitation *statechart.Limitation
+	var display *statechart.Display
 	var err error
 	if checked != nil {
 		if checked.Unavailable != nil {
@@ -754,6 +756,7 @@ func (p *Proposal) computeReader(ctx context.Context, dir string, tc toolchain.T
 			return e
 		}
 		chart, limitation = detached.Chart, detached.Limitation
+		display = detached.Display
 	} else {
 		chart, limitation, err = statechart.Read(ctx, runner, dir, p.Module,
 			project.Lock{Bounds: p.Bounds, Statements: p.Statements}, []byte(p.View), states)
@@ -761,7 +764,7 @@ func (p *Proposal) computeReader(ctx context.Context, dir string, tc toolchain.T
 	if err != nil {
 		return err
 	}
-	reader := &Reader{Version: 1, Chart: chart, Limitation: limitation}
+	reader := &Reader{Version: 1, Chart: chart, Limitation: limitation, Display: display}
 	if chart != nil {
 		l, err := chart.EvidenceLimit(p.Name, "candidate")
 		if err != nil {
@@ -793,7 +796,8 @@ func (p *Proposal) readerFingerprint() (string, error) {
 		Chart      *statechart.Result     `json:"chart,omitempty"`
 		Limitation *ReaderLimitation      `json:"limitation,omitempty"`
 		Comparison *statechart.Comparison `json:"comparison,omitempty"`
-	}{p.Reader.Version, p.Module, p.ModuleText, p.Includes, p.View, p.Bounds, p.Statements, p.Reader.Chart, p.Reader.Limitation, p.Reader.Comparison})
+		Display    *statechart.Display    `json:"display,omitempty"`
+	}{p.Reader.Version, p.Module, p.ModuleText, p.Includes, p.View, p.Bounds, p.Statements, p.Reader.Chart, p.Reader.Limitation, p.Reader.Comparison, p.Reader.Display})
 	if err != nil {
 		return "", err
 	}
@@ -828,6 +832,19 @@ func (p *Proposal) ValidateReader() error {
 	}
 	if r.Fingerprint != want {
 		return fmt.Errorf("reader evidence is stale: model, includes, view, bounds, statements, tools or artifact changed; check the draft again")
+	}
+	if d := r.Display; d != nil {
+		if r.Chart != nil || !readerEqualPaths(d.BugPaths, r.Limitation.BugPaths) {
+			return fmt.Errorf("display conflicts with original evidence")
+		}
+		a, _ := json.Marshal(d.Source)
+		b, _ := json.Marshal(r.Limitation.Source)
+		if !bytes.Equal(a, b) {
+			return fmt.Errorf("display original source differs from its limitation")
+		}
+		if err := d.Validate(p.Module, project.Lock{Bounds: p.Bounds, Statements: p.Statements}, statechart.BugSourceSnapshot(p.ModuleText, p.View, p.Includes), []byte(p.View)); err != nil {
+			return err
+		}
 	}
 	var paths []statechart.BugPath
 	var source statechart.Source
@@ -877,7 +894,9 @@ func (p *Proposal) ReaderFeedback() string {
 		return ""
 	}
 	var b strings.Builder
-	if l := p.Reader.Limitation; l != nil {
+	if d := p.Reader.Display; d != nil {
+		b.WriteString(strings.Join(d.Lines(), " "))
+	} else if l := p.Reader.Limitation; l != nil {
 		b.WriteString(l.Description())
 	} else {
 		c := p.Reader.Chart.Report.Counts
@@ -892,6 +911,12 @@ func (p *Proposal) ReaderFeedback() string {
 		fmt.Fprintf(&b, " Comparison checked against %s. %s", c.Baseline.Name, strings.Join(c.Qualifications(), " "))
 	}
 	return b.String()
+}
+
+func readerEqualPaths(a, b []statechart.BugPath) bool {
+	x, _ := json.Marshal(a)
+	y, _ := json.Marshal(b)
+	return bytes.Equal(x, y)
 }
 
 func validateIncludes(includes map[string]string, module string) error {

@@ -54,8 +54,9 @@ func parseView(ctx context.Context, data []byte) (*view, error) {
 		return bad(fmt.Errorf("view has trailing content"))
 	}
 	m, ok := x.(map[string]any)
-	if !ok || len(m) != 3 || m["version"] != json.Number("1") || m["state"] == nil || m["step"] == nil {
-		return bad(fmt.Errorf("view requires exactly version:1, state and step"))
+	_, display := m["display_bounds"]
+	if !ok || len(m) != 3 && !(len(m) == 4 && display) || m["version"] != json.Number("1") || m["state"] == nil || m["step"] == nil {
+		return bad(fmt.Errorf("view requires version:1, state and step, with optional display_bounds"))
 	}
 	v := &view{}
 	for _, kind := range []string{"state", "step"} {

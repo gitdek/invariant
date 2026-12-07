@@ -1243,9 +1243,13 @@
   // chart, or else why there's none, with the model's size. A tile never
   // stands a raw graph in for a reader chart (D-0353); that stays the
   // separately labeled detail.
-  const NO_CHART = { missing_view: "No saved view at this receipt", too_large: "Too many states to chart" };
+  const NO_CHART = { missing_view: "No saved view at this receipt", too_large: "Too many states to chart", smaller_bound: "Smaller-bound chart", paths_only: "Paths only" };
   function tile(p, title) {
     const r = p.reader;
+    if (r && (r.status === "smaller_bound" || r.status === "paths_only")) {
+      const label = NO_CHART[r.status];
+      return `<a class="tile none" href="${esc(r.page)}" title="${esc(r.message)}" aria-label="${esc(title)}: ${esc(label)}. Open its scoped evidence page."><span class="none-head">${esc(label)}</span><span class="none-n">${nf.format(p.states)}</span><span class="none-l">original checked states</span><span class="none-why">Original and display scope in evidence</span></a>`;
+    }
     if (r && r.status === "chart" && p.poster) {
       const src = REDUCED ? p.poster.still : p.poster.animated;
       return `<a class="tile chart" href="${esc(r.page)}" data-peek="${esc(src)}" data-name="${esc(title)}" title="${esc(r.message)}" aria-label="${esc(title)}: checked state chart. Open its evidence page.">

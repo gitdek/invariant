@@ -91,6 +91,7 @@ func (r Request) CheckContext() CheckContext {
 	if c.Baseline != nil {
 		// Only sources are authority. Derived evidence stays session-local.
 		c.Baseline.Chart, c.Baseline.Limitation = nil, nil
+		c.Baseline.Display = nil
 	}
 	return c
 }
@@ -323,6 +324,9 @@ func (v *Preview) check(ctx context.Context, tc toolchain.Toolchain, amended []p
 	}
 	scope := statechart.Preview{Fork: v.Fork, Option: v.Option, Choices: maps.Clone(v.Choices)}
 	r.Reader.Preview = scope
+	if d := r.Reader.Display; d != nil && d.Chart != nil {
+		d.Chart.Preview = scope
+	}
 	if r.Reader.Chart != nil {
 		r.Reader.Chart.Preview = scope
 		l, err := r.Reader.Chart.EvidenceLimit(m.Name, "preview")
@@ -335,7 +339,7 @@ func (v *Preview) check(ctx context.Context, tc toolchain.Toolchain, amended []p
 	}
 	lock := project.Lock{Bounds: m.Bounds, Statements: m.Statements}
 	r.Reader.Fingerprint = receiptReaderFingerprint(r.Reader, lock)
-	m.Reader = &Reader{Version: 1, Chart: r.Reader.Chart, Limitation: r.Reader.Limitation}
+	m.Reader = &Reader{Version: 1, Chart: r.Reader.Chart, Limitation: r.Reader.Limitation, Display: r.Reader.Display}
 	m.Reader.Fingerprint, err = m.readerFingerprint()
 	return err
 }
@@ -437,7 +441,7 @@ func (f Fork) ValidatePreview(o Option) error {
 	}
 	scope := statechart.Preview{Fork: f.ID, Option: o.ID, Choices: v.Choices}
 	if r.Reader.Preview.Fork != scope.Fork || r.Reader.Preview.Option != scope.Option || !maps.Equal(r.Reader.Preview.Choices, scope.Choices) ||
-		!reflect.DeepEqual(r.Reader.Chart, m.Reader.Chart) || !reflect.DeepEqual(r.Reader.Limitation, m.Reader.Limitation) {
+		!reflect.DeepEqual(r.Reader.Chart, m.Reader.Chart) || !reflect.DeepEqual(r.Reader.Limitation, m.Reader.Limitation) || !reflect.DeepEqual(r.Reader.Display, m.Reader.Display) {
 		return fmt.Errorf("preview receipt and model reader identities or evidence disagree")
 	}
 	if c := m.Reader.Chart; c != nil {
@@ -480,6 +484,13 @@ func (f Fork) ValidatePreview(o Option) error {
 		}
 	} else if l := m.Reader.Limitation; int64(l.ConcreteCount()) != r.Design.DistinctStates {
 		return fmt.Errorf("preview limitation count disagrees with its receipt")
+	}
+	// ValidateReader checked the display's sources and paths above. Keep
+	// receipt outcome validation at publication's existing boundary.
+	if d := m.Reader.Display; d != nil && (d.Original.Coverage != "complete" ||
+		r.Design.DistinctStates < 1 || r.Design.StatesGenerated < r.Design.DistinctStates ||
+		d.Original.Counts["tlc_states"] != r.Design.DistinctStates || d.Original.Counts["tlc_generated_states"] != r.Design.StatesGenerated) {
+		return fmt.Errorf("preview display counts or coverage disagree with its receipt")
 	}
 	want, err := previewFingerprint(f, o)
 	if err != nil {
