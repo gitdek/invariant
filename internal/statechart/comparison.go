@@ -677,7 +677,9 @@ func comparisonPathsMarkdown(side string, paths []BugPath) string {
 }
 
 // CompactMarkdown retains the captured baseline, both checking scopes and
-// material qualifications. Full delta evidence stays in the linked record.
+// material qualifications, and a row for each side's known-bug paths under
+// that side's name. Full delta evidence and complete paths stay in the
+// linked record.
 func (c *Comparison) CompactMarkdown() string {
 	var b strings.Builder
 	for _, line := range c.Qualifications() {
@@ -691,7 +693,7 @@ func (c *Comparison) CompactMarkdown() string {
 		fmt.Fprintf(&b, "%s: %s\n\n%s", side, TableLiteral(s.Name), BoundsMarkdown(s.Lock.Bounds))
 		if l := s.Limitation; l != nil {
 			b.WriteString(l.Description() + "\n\n")
-			b.WriteString(BugPathsMarkdown(l.BugPaths))
+			b.WriteString(compactPathsMarkdown(side, l.BugPaths))
 		}
 	}
 	if c.Candidate.Chart != nil {
@@ -702,7 +704,7 @@ func (c *Comparison) CompactMarkdown() string {
 	}
 	if c.Unavailable == nil {
 		if c.Baseline.Chart != nil {
-			b.WriteString(comparisonPathsMarkdown("Baseline", c.Baseline.Chart.Report.BugPaths))
+			b.WriteString(compactPathsMarkdown("Baseline", c.Baseline.Chart.Report.BugPaths))
 		}
 		d := c.Visible
 		fmt.Fprintf(&b, "\nVisible changes: states added %d, removed %d, changed %d; arrows added %d, removed %d, changed %d.\n\n",

@@ -33,17 +33,26 @@ func TestKnownBugPublicationKeepsCompleteIndependentPaths(t *testing.T) {
 	}
 	p := &formalize.Proposal{Reader: &formalize.Reader{Version: 1, Chart: chart}}
 	p.Bounds = lock.Bounds
-	for _, compact := range []string{"", "https://example.test/draft"} {
-		md := readerCommentWithEvidence(p, compact)
-		if strings.Count(md, "```mermaid") != 2 || !strings.Contains(md, "shortest") || !strings.Contains(md, "Never cross the limit.") || !strings.Contains(md, "bad") {
-			t.Fatal("publication omitted a complete path", md)
-		}
+	// A complete publication keeps the whole path. A compact one gives it a
+	// row, and its link names the saved record that keeps it whole (#992).
+	const row = "\n| Bad | Safe | Safe | yes | 2 states, TLC's shortest safety counterexample |\n"
+	md := readerCommentWithEvidence(p, "")
+	if strings.Count(md, "```mermaid") != 2 || !strings.Contains(md, "shortest") || !strings.Contains(md, "Never cross the limit.") || !strings.Contains(md, "bad") {
+		t.Fatal("publication omitted a complete path", md)
+	}
+	md = readerCommentWithEvidence(p, "https://example.test/draft")
+	if strings.Count(md, "```mermaid") != 1 || !strings.Contains(md, row) || strings.Contains(md, "flowchart") {
+		t.Fatal("compact publication omitted a path's row", md)
 	}
 	checked, projected := true, 501
 	p.Reader.Chart = nil
 	p.Reader.Limitation = &statechart.Limitation{Code: "too_large", Actual: 501, Limit: 500, Kind: "projected_states", ConcreteStates: 501, ProjectedStates: &projected, ViewChecked: &checked, Source: chart.Report.Source, BugPaths: chart.Report.BugPaths}
-	md := readerCommentWithEvidence(p, "https://example.test/draft")
+	md = readerCommentWithEvidence(p, "")
 	if strings.Count(md, "```mermaid") != 1 || !strings.Contains(md, "501 projected states") || !strings.Contains(md, "Never cross the limit.") {
 		t.Fatal("limited publication lost the independent path", md)
+	}
+	md = readerCommentWithEvidence(p, "https://example.test/draft")
+	if strings.Contains(md, "```mermaid") || !strings.Contains(md, "501 projected states") || !strings.Contains(md, row) {
+		t.Fatal("limited compact publication lost the independent path's row", md)
 	}
 }

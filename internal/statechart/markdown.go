@@ -131,8 +131,9 @@ func (c *Result) Markdown() string {
 	return c.markdown(false)
 }
 
-// CompactMarkdown keeps every state, initial and labeled arrow. The caller
-// links the complete saved record for occurrence evidence and provenance.
+// CompactMarkdown keeps every state, initial and labeled arrow, and a row
+// for each known-bug path. The caller links the complete saved record for
+// occurrence evidence, provenance and the complete paths.
 func (c *Result) CompactMarkdown() string {
 	return c.markdown(true)
 }
@@ -164,7 +165,7 @@ func (c *Result) markdown(compact bool) string {
 		for _, fork := range slices.Sorted(maps.Keys(c.Preview.Choices)) {
 			fmt.Fprintf(&b, "\nPreviously authorized choice: %s = %s.\n", tableLiteral(fork), tableLiteral(c.Preview.Choices[fork]))
 		}
-		b.WriteString(BugPathsMarkdown(c.Report.BugPaths))
+		b.WriteString(CompactBugPathsMarkdown(c.Report.BugPaths))
 		return b.String()
 	}
 	b.WriteString("```\n\n| State | Unavailable model actions | Violated invariants |\n| :-- | :-- | :-- |\n")

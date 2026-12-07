@@ -33,6 +33,38 @@ func readerComment(p *formalize.Proposal) string {
 	return readerCommentWithEvidence(p, "")
 }
 
+// readerHasBugPaths says whether a compact comment shows a row for any of a
+// reader's known-bug paths: its chart's or limitation's, or either side's
+// of its comparison (#992).
+func readerHasBugPaths(r *formalize.Reader) bool {
+	if r == nil {
+		return false
+	}
+	if len(r.Chart.BugPaths()) > 0 || r.Limitation != nil && len(r.Limitation.BugPaths) > 0 {
+		return true
+	}
+	if c := r.Comparison; c != nil {
+		for _, s := range []statechart.ComparisonSnapshot{c.Baseline, c.Candidate} {
+			if len(s.Chart.BugPaths()) > 0 || s.Limitation != nil && len(s.Limitation.BugPaths) > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// forksHaveBugPaths says the same of the alternatives a question shows.
+func forksHaveBugPaths(forks []formalize.Fork) bool {
+	for _, f := range forks {
+		for _, o := range f.Options {
+			if o.Preview != nil && o.Preview.Model != nil && readerHasBugPaths(o.Preview.Model.Reader) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func readerCommentWithEvidence(p *formalize.Proposal, evidence string) string {
 	if p.Reader == nil {
 		return ""
@@ -52,7 +84,11 @@ func readerCommentWithEvidence(p *formalize.Proposal, evidence string) string {
 		} else {
 			fmt.Fprintf(&b, "The chart is not drawn: TLC reached %d states at these bounds, more than the %d states charts are drawn for. Model checks passed; the view is well-formed, but its mappings and hiding were not evaluated (too_large).\n", l.Actual, l.Limit)
 		}
-		b.WriteString(statechart.BugPathsMarkdown(l.BugPaths))
+		if evidence != "" {
+			b.WriteString(statechart.CompactBugPathsMarkdown(l.BugPaths))
+		} else {
+			b.WriteString(statechart.BugPathsMarkdown(l.BugPaths))
+		}
 		return b.String()
 	}
 	if evidence != "" {
