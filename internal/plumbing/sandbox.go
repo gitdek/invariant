@@ -202,9 +202,13 @@ type Result struct {
 	AcceptanceOnly bool
 }
 
-// Kill is a process of a check that ended by a signal the runner didn't
-// send. Inside the container that is the kernel, which kills with SIGKILL
-// when the container's processes reach its memory limit (#979).
+// Kill is a process the runner started, a test binary, gofmt or a go
+// command, that ended by a signal the runner didn't send. Inside the
+// container that is most often the kernel's SIGKILL at the container's
+// memory limit (#979). The runner doesn't watch the processes those start:
+// a killed test2json, which go tool runs, reads as an interrupted
+// conversion, a killed child of a test as the test's failure, and a killed
+// compiler, linker or vet under go as go's own failure (#993's review).
 type Kill struct {
 	Phase   string `json:"phase"`
 	Program string `json:"program"`
@@ -221,8 +225,10 @@ type Kill struct {
 	OutOfMemory bool `json:"out_of_memory,omitempty"`
 }
 
-// String says what was killed, by which signal, and, for SIGKILL, the
-// memory limit that is its usual cause.
+// String says what was killed and by which signal. For SIGKILL, or when
+// the kernel killed a process for memory while it ran, it names the
+// container's memory limit, and it says the kernel killed this process
+// only for SIGKILL when the kernel's count rose.
 func (k Kill) String() string {
 	s := k.words()
 	if rest, ok := strings.CutPrefix(s, "the "); ok {
@@ -258,8 +264,12 @@ func (k Kill) words() string {
 	}
 	s := what + " was killed by " + signal
 	switch {
-	case k.OutOfMemory:
+	case k.OutOfMemory && k.Signal == int(syscall.SIGKILL):
 		s += ": the kernel killed it when the sandbox's processes reached " + limit
+	case k.OutOfMemory:
+		// The kernel kills for memory only with SIGKILL, so the process it
+		// killed was another one (#993's review).
+		s += ", which the runner didn't send, while the kernel killed another of the sandbox's processes at " + limit
 	case k.Signal == int(syscall.SIGKILL):
 		s += ", which the runner didn't send; the kernel sends it when the sandbox's processes reach " + limit
 	default:
