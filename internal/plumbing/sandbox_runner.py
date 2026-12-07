@@ -327,8 +327,9 @@ class Runner:
             return
         if self.compile_helper is None:
             helper = os.path.join(directory, "compile-helper")
+            here = os.path.dirname(__file__)
             outcome = self.command(
-                ["go", "build", "-o", helper, os.path.join(os.path.dirname(__file__), "compile.go")], "build"
+                ["go", "build", "-o", helper, os.path.join(here, "compile.go"), os.path.join(here, "standing.go")], "build"
             )
             if outcome["code"] != 0 or outcome["timed_out"] or self.stop_signal:
                 self.problem("build", "Go compiler analysis helper did not build")
