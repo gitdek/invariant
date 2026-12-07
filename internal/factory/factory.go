@@ -517,7 +517,8 @@ func branchIssue(branch string) (int, bool) {
 // one of those, and since when. Agent is the coding agent it runs, from
 // when its run starts (#179). Run is its output directory's opaque basename,
 // published after the directory exists and before its agent starts (#236).
-// Ended is set only on the step Finished hears (#269).
+// Ended is set only on the step Finished hears (#269). Slot is set only
+// while the step waits for one of the watcher's agent slots (#958).
 type Step struct {
 	Issue int
 	Doing string
@@ -525,6 +526,20 @@ type Step struct {
 	Agent string
 	Run   string
 	Ended *time.Time
+	Slot  *SlotWait
+}
+
+// SlotWait is a step's wait for one of the watcher's agent slots, which the
+// agent operations of other steps hold (#958): since when it has waited,
+// and the issues of the steps that hold the slots, in order. It changes
+// only under the steps' lock, by being replaced, so a copy of a step that
+// Steps or Activity hands out never changes under its reader. It's taken
+// away in the same change that gives the step its slot, and as soon as the
+// step stops waiting for one, on its issue closing, draining, cancellation
+// or a panic. A step that names its run, or ends, has none.
+type SlotWait struct {
+	Since   time.Time
+	Holders []int
 }
 
 // running is the steps a watcher is running, one per issue (D-0113).
@@ -532,6 +547,11 @@ type running struct {
 	mu    sync.Mutex
 	steps map[int]Step
 	ended chan struct{} // closed, and made anew, each time a step ends
+	// holding is the issues whose agent operations hold an agent slot, as
+	// the steps that wait for one record them (#958). A step joins it just
+	// after it takes its slot, and leaves it just after it gives the slot
+	// back, so capacity never waits on the status.
+	holding map[int]bool
 }
 
 // admission guards agent slots and drain requests separately from running,
@@ -668,6 +688,9 @@ var errDraining = errors.New("the watcher is draining, so this agent operation w
 // and the step's tenure again. Its caller defers the release through the
 // whole operation, including reviews, fallbacks and repairs. A wait starts
 // no run record or directory, and cancellation never starts a queued run.
+// A step that finds every slot held records that it waits, and for whose
+// slots, until it takes one or stops waiting; one that finds a slot free
+// records nothing (#958).
 func (f *Factory) agentSlot(ctx context.Context, n int) (func(), error) {
 	a := &f.admission
 	a.mu.Lock()
@@ -682,30 +705,20 @@ func (f *Factory) agentSlot(ctx context.Context, n int) (func(), error) {
 		return nil, errDraining
 	default:
 	}
-	// A step queued for capacity ends when its issue closes, without
-	// waiting for a slot first (#677).
-	recheck := time.NewTicker(f.recheckEvery())
-	defer recheck.Stop()
-	for queued := true; queued; {
-		select {
-		case slots <- struct{}{}:
-			queued = false
-		case <-drain:
-			return nil, errDraining
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-recheck.C:
-			if issue, err := f.GitHub.Issue(ctx, n); err == nil && issue.State == "closed" {
-				return nil, errIssueClosed
-			}
+	select {
+	case slots <- struct{}{}:
+	default:
+		if err := f.waitForSlot(ctx, n, slots, drain); err != nil {
+			return nil, err
 		}
 	}
 	keep := false
 	defer func() {
 		if !keep {
-			<-slots
+			f.giveSlot(n, slots)
 		}
 	}()
+	f.tookSlot(n)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -736,7 +749,135 @@ func (f *Factory) agentSlot(ctx context.Context, n int) (func(), error) {
 	}
 	a.steps[n] = true
 	keep = true
-	return func() { <-slots }, nil
+	return func() { f.giveSlot(n, slots) }, nil
+}
+
+// waitForSlot waits for one of the agent slots, recording while it does
+// that the step on issue n waits for one, since when, and whose operations
+// hold them (#958). A step queued for capacity ends when its issue closes,
+// without waiting for a slot first (#677). However the wait ends without a
+// slot, its record goes before waitForSlot returns. One that ends with a
+// slot keeps it until tookSlot, which takes the record away in the same
+// change that makes the step a holder, so no status names the step both
+// waiting and holding a slot.
+func (f *Factory) waitForSlot(ctx context.Context, n int, slots, drain chan struct{}) error {
+	f.waitsForSlot(n)
+	took := false
+	defer func() {
+		if !took {
+			f.stopsWaiting(n)
+		}
+	}()
+	recheck := time.NewTicker(f.recheckEvery())
+	defer recheck.Stop()
+	for {
+		select {
+		case slots <- struct{}{}:
+			took = true
+			return nil
+		case <-drain:
+			return errDraining
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-recheck.C:
+			if issue, err := f.GitHub.Issue(ctx, n); err == nil && issue.State == "closed" {
+				return errIssueClosed
+			}
+		}
+	}
+}
+
+// waitsForSlot records that the step on issue n waits for an agent slot,
+// from now, and the issues whose operations hold the slots (#958).
+func (f *Factory) waitsForSlot(n int) {
+	f.running.mu.Lock()
+	defer f.running.mu.Unlock()
+	s, ok := f.running.steps[n]
+	if !ok {
+		return
+	}
+	s.Slot = &SlotWait{Since: f.now(), Holders: f.running.holders()}
+	f.running.steps[n] = s
+	f.tell()
+}
+
+// stopsWaiting takes away the record that the step on issue n waits for an
+// agent slot, once it has stopped waiting without one (#958).
+func (f *Factory) stopsWaiting(n int) {
+	f.running.mu.Lock()
+	defer f.running.mu.Unlock()
+	if s, ok := f.running.steps[n]; ok && s.Slot != nil {
+		s.Slot = nil
+		f.running.steps[n] = s
+		f.tell()
+	}
+}
+
+// tookSlot makes the step on issue n one whose operation holds an agent
+// slot, in one change of the steps: the record of its own wait goes, if it
+// waited, and every step that still waits names it among the holders
+// (#958). With no step waiting, nothing the status shows changes, and
+// Activity hears nothing more.
+func (f *Factory) tookSlot(n int) {
+	f.running.mu.Lock()
+	defer f.running.mu.Unlock()
+	if f.running.holding == nil {
+		f.running.holding = map[int]bool{}
+	}
+	f.running.holding[n] = true
+	waited := false
+	if s, ok := f.running.steps[n]; ok && s.Slot != nil {
+		s.Slot = nil
+		f.running.steps[n] = s
+		waited = true
+	}
+	if f.running.reslot() || waited {
+		f.tell()
+	}
+}
+
+// giveSlot gives back the agent slot that the operation of the step on
+// issue n holds, and then has every step that still waits for one stop
+// naming it among the holders (#958). The slot is free before the steps'
+// lock is taken, so capacity never waits on the status.
+func (f *Factory) giveSlot(n int, slots chan struct{}) {
+	<-slots
+	f.running.mu.Lock()
+	defer f.running.mu.Unlock()
+	delete(f.running.holding, n)
+	if f.running.reslot() {
+		f.tell()
+	}
+}
+
+// holders is the issues whose operations hold an agent slot, in order. Its
+// caller holds the steps' lock.
+func (r *running) holders() []int {
+	held := make([]int, 0, len(r.holding))
+	for n := range r.holding {
+		held = append(held, n)
+	}
+	slices.Sort(held)
+	return held
+}
+
+// reslot gives every step that waits for an agent slot a new record, with
+// its wait's start and the slots' holders as they are now, and says whether
+// any record changed. A record is replaced, never changed, since copies of
+// the steps share it. Its caller holds the steps' lock.
+func (r *running) reslot() bool {
+	changed := false
+	for n, s := range r.steps {
+		if s.Slot == nil {
+			continue
+		}
+		if held := r.holders(); !slices.Equal(s.Slot.Holders, held) {
+			s.Slot = &SlotWait{Since: s.Slot.Since, Holders: held}
+			r.steps[n] = s
+			changed = true
+		}
+	}
+	return changed
 }
 
 func (f *Factory) recheckEvery() time.Duration {
@@ -3717,14 +3858,15 @@ func (f *Factory) safeStep(ctx context.Context, n int) (err error) {
 }
 
 // doing records what the step on an issue starts doing, with no agent or
-// run directory yet. A run it had already started has ended.
+// run directory yet, and waiting for no agent slot. A run it had already
+// started has ended.
 func (f *Factory) doing(issue int, what string) {
 	f.running.mu.Lock()
 	defer f.running.mu.Unlock()
 	if s, ok := f.running.steps[issue]; ok && (s.Doing != what || s.Run != "" || s.Agent != "") {
 		now := f.now()
 		f.finished(s, now)
-		s.Doing, s.Since, s.Agent, s.Run = what, now, "", ""
+		s.Doing, s.Since, s.Agent, s.Run, s.Slot = what, now, "", "", nil
 		f.running.steps[issue] = s
 		f.tell()
 	}
@@ -3762,7 +3904,8 @@ func (f *Factory) newRun(issue int, kind string) (string, error) {
 
 // runsAgent records the coding agent and its already-created output
 // directory before the run starts, so the watcher's status names both. A
-// run the step had already started has ended.
+// run the step had already started has ended. A step that names its run
+// holds its agent slot, and waits for none (#958).
 func (f *Factory) runsAgent(issue int, agent, out string) {
 	f.running.mu.Lock()
 	defer f.running.mu.Unlock()
@@ -3771,7 +3914,7 @@ func (f *Factory) runsAgent(issue int, agent, out string) {
 		if s.Run != run {
 			f.finished(s, f.now())
 		}
-		s.Agent, s.Run = agent, run
+		s.Agent, s.Run, s.Slot = agent, run, nil
 		f.running.steps[issue] = s
 		f.tell()
 	}
