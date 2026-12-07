@@ -11,6 +11,7 @@ import (
 )
 
 type Report struct {
+	BugPaths        []BugPath           `json:"bug_paths,omitempty"`
 	Rules           []project.Statement `json:"rules"`
 	Temporal        []tlc.TraceFile     `json:"temporal"`
 	Hidden          []Arrow             `json:"hidden"`
@@ -80,5 +81,6 @@ func cloneConfig(c tlc.Config) tlc.Config {
 	c.Constants = maps.Clone(c.Constants)
 	c.Invariants = slices.Clone(c.Invariants)
 	c.Properties = slices.Clone(c.Properties)
+	c.Later = maps.Clone(c.Later)
 	return c
 }

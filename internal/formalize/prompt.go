@@ -12,7 +12,7 @@ import (
 func Prompt(req Request, checks int) string {
 	previous := stepPrompt(req.ParentPlan)
 	if req.Previous != nil && req.Previous.drafted() {
-		previous += "\n# Your previous draft\n\nPeople asked for a revision. The complete previous draft, including its computed reader and comparison evidence, is in `previous/proposal.json`. Separate model, sibling includes and view files are in `previous/` for editing. These staged files are context, never checker authority. Their comments are in the discussion above. " +
+		previous += "\n# Your previous draft\n\nPeople asked for a revision. The complete previous draft, including its mistakes record, computed reader and comparison evidence, is in `previous/proposal.json`. Separate model, sibling includes and view files are in `previous/` for editing. These staged files are context, never checker authority. Their comments are in the discussion above. " +
 			"Change what they asked for, and keep what they didn't mention.\n"
 	}
 	if authority := req.CheckContext(); authority.Baseline != nil {
@@ -52,7 +52,7 @@ This issue changes an existing project, `+"`%s`"+`. Its captured ratification is
 
 This issue asks the factory to check code that already exists, without changing it. Copies are in ` + "`existing/`" + `, for you to read: ` + backticked(e.Paths) + `. Read the code, and its tests beside it. The factory never changes this code. A conformance driver will run it instead, and TLC will check every step it takes against your model. So:
 
-- Draft the rules this code is meant to keep, as invariants: the ones its behavior, its tests and the issue show. Add known bugs for the mistakes that matter most, the kind the code's own tests guard against.
+- Draft the rules this code is meant to keep, as invariants: the ones its behavior, its tests and the issue show. Account for each mistake the issue lists as described below. If it lists no mistakes, add known bugs for the mistakes that matter most, the kind the code's own tests guard against.
 - Make the model a small, faithful picture of what the code does in the part the issue names: its states, and every step it can take. The code is checked against the model step by step. A model that allows less than the code does will fail, and one that allows more will let bugs through. Model only the state the rules need, in words a driver can read back from the code, such as each job's status.
 - Keep the bounds small, such as one or two jobs, two workers and two attempts. A driver will run the real code within them.
 - Don't read intent into the code. Where the code, its tests and the issue disagree, or where it's unclear what the code should do, ask a fork. Checking what the code does against rules nobody chose would prove nothing.
@@ -96,9 +96,20 @@ Each statement is a definition in the module, with a kind and `+"`says`"+`: one 
 - **spec**: exactly one, `+"`Spec`"+`, as above.
 - **invariant**: holds in every reachable state. Always include `+"`TypeOK`"+`, which gives every variable its type. Then add the safety properties the issue implies: what must never go wrong. Keep each one small and about one thing.
 - **witness**: a state predicate that some reachable state must satisfy. Add one for each outcome the system must be able to reach, so the invariants can't hold just because nothing happens.
-- **bug**: an action a plausible wrong implementation would take, with `+"`expect`"+` naming the invariant it must break. The gate adds it to `+"`Next`"+` and requires TLC to find exactly that invariant violated, which shows the invariants have teeth. Add at least one, for the invariant that matters most. Define it in the module, but leave it out of `+"`Next`"+`.
+- **bug**: an action a plausible wrong implementation would take, with `+"`expect`"+` naming the invariant it must break. The gate adds it to `+"`Next`"+` and requires TLC to find exactly that invariant violated, which shows the invariants have teeth. Account for every listed mistake as below; when the issue lists no mistakes, add at least one bug, for the invariant that matters most. Define it in the module, but leave it out of `+"`Next`"+`.
 - **property**: a temporal formula that must hold of every behavior, forever. Add one only when the issue says something must eventually happen, such as `+"`\\A c \\in Commands : c \\in pending ~> c \\in answered`"+`: every command that's asked is eventually answered. TLC checks each property alone, under the fairness statements. A bug may expect a property instead of an invariant: TLC must then find a behavior, under the same fairness, that breaks it.
 - **fairness**: what the properties assume about progress. Each is one condition: `+"`WF_vars(A)`"+`, if `+"`A`"+` stays possible it eventually happens, or `+"`SF_vars(A)`"+`, if `+"`A`"+` is possible again and again it eventually happens, optionally for each `+"`x`"+` in a set, `+"`\\A x \\in S : WF_vars(A(x))`"+`. Make it about the system's own steps, never about people or the outside world: nothing can promise that a person acts. Leave fairness out when there are no properties.
+
+If the issue lists mistakes, transcribe each mistake into proposal.json's optional mistakes array, in the issue's words and original order, without paraphrasing, merging or dropping entries. For each one, plant the bug in the step and at the moment the issue describes, not merely a similar failure elsewhere. Each entry has "says" with the exact mistake text and either "bugs" naming one or more distinct bug statements in this candidate, or a nonblank "reason" explaining why no bug was planted for it, never both. For example:
+
+`+"```json"+`
+"mistakes": [
+  {"says": "Starting to print while another process is printing.", "bugs": ["EnterUnchecked"]},
+  {"says": "Losing a page during the handoff to the printer.", "reason": "This model has no page handoff; no bug is planted for that mistake."}
+]
+`+"```"+`
+
+This applies to new drafts, revisions, amendments and existing-code checks, and separately to every option's preview.model. Keep the complete ordered record with each candidate, even when an option omits a fault. If the issue lists no mistakes, omit mistakes or use an empty array and follow the usual bug guidance above. The check rejects blank mistake text, missing or conflicting dispositions, and blank, repeated, undefined or non-bug references, naming the entry and bad reference for repair. This explanatory record changes no statement hash or proof check. The check does not parse the issue for completeness or prove a bug faithful to it: before ratifying, a person must compare the list and modeled steps with the issue.
 
 The gate enforces these rules:
 

@@ -91,6 +91,13 @@ func (c *Result) svg(marks *comparisonSVG) (string, error) {
 		writeSVGText(&b, t.text, t.x, t.y)
 	}
 	b.WriteString(`</g></svg>`)
+	if len(c.Report.BugPaths) > 0 {
+		paths, err := BugPathsSVG(c.Report.BugPaths)
+		if err != nil {
+			return "", err
+		}
+		return StackSVG(b.String(), paths)
+	}
 	return b.String(), nil
 }
 
@@ -237,7 +244,14 @@ func validateSVGText(v reflect.Value) error {
 		}
 	case reflect.Struct:
 		for i := range v.NumField() {
-			if err := validateSVGText(v.Field(i)); err != nil {
+			field := v.Field(i)
+			if v.Type() == reflect.TypeFor[BugCheck]() && v.Type().Field(i).Name == "Trace" {
+				if field.IsNil() {
+					continue
+				}
+				field = field.Elem()
+			}
+			if err := validateSVGText(field); err != nil {
 				return err
 			}
 		}
@@ -433,10 +447,24 @@ func (c *Comparison) svg() (string, error) {
 	}
 	parts := []string{report}
 	if c.Volume() != nil {
+		paths, err := c.BugPathsSVG()
+		if err != nil {
+			return "", err
+		}
+		if paths != "" {
+			return StackSVG(report, paths)
+		}
 		return report, nil
 	}
 	for i, s := range []ComparisonSnapshot{c.Candidate, c.Baseline} {
 		if s.Chart == nil {
+			if s.Limitation != nil && len(s.Limitation.BugPaths) > 0 {
+				svg, err := s.Limitation.SVG()
+				if err != nil {
+					return "", err
+				}
+				parts = append(parts, svg)
+			}
 			continue
 		}
 		m := &comparisonSVG{side: "candidate", name: s.Name, states: map[string]string{}, arrows: map[arrowIdentity]string{}}

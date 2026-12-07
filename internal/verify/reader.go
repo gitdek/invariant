@@ -187,14 +187,15 @@ func readReaderFile(dir, name string) ([]byte, error) {
 	return io.ReadAll(f)
 }
 
-func (s readerSnapshot) compute(ctx context.Context, runner tlc.Runner, design Design) *Reader {
+func (s readerSnapshot) compute(ctx context.Context, runner tlc.Runner, design Design, bugs []Bug) *Reader {
 	r := s.reader
 	if r.Unavailable == nil && !design.Passed {
 		r.Unavailable = &ReaderDiagnostic{Code: "model_check", Message: "No reader chart is available: the design check did not complete successfully."}
 	}
 	if r.Unavailable == nil {
 		var err error
-		r.Chart, r.Limitation, err = statechart.Read(ctx, runner, s.dir, r.Inputs.Module, s.lock, s.view, design.DistinctStates)
+		checks := readerBugChecks(bugs, s.lock, r.Inputs, tlc.GraphTool{}, "")
+		r.Chart, r.Limitation, err = statechart.Read(ctx, runner, s.dir, r.Inputs.Module, s.lock, s.view, design.DistinctStates, checks...)
 		if err != nil {
 			code := "reader_computation"
 			var refusal *statechart.Refusal
