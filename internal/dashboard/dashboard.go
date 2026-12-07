@@ -378,6 +378,10 @@ type Project struct {
 	Factory        bool                `json:"factory"`         // built by the factory from an issue
 	Reader         *ReaderPresentation `json:"reader,omitempty"`
 	Poster         *PosterLinks        `json:"poster,omitempty"`
+	// ReaderEvidence is the SHA-256 of the evidence record its reader page
+	// was drawn from. A restart that draws the page differently draws it
+	// again only from that record (#674).
+	ReaderEvidence string `json:"readerEvidence,omitempty"`
 }
 
 type Statement struct {
@@ -635,7 +639,9 @@ func (s *Server) loadSnapshot() {
 	}
 	// The snapshot's totals and tiles still count evidence a restart rejects,
 	// and can't be recomputed without the receipts, so serve nothing from it
-	// then: the first read of GitHub publishes the whole page afresh.
+	// then: the first read of GitHub publishes the whole page afresh. A page
+	// whose evidence is intact, and only drawn differently now, is drawn
+	// again and served at once (#674).
 	if s.restoreReaders(&snap) {
 		s.logf("not serving the last snapshot: its cached reader evidence is damaged or obsolete")
 		return
@@ -1314,6 +1320,7 @@ func (s *Server) assemble(now time.Time) Snapshot {
 				p.Repo = r.Name
 				p.Reader = ps.reader
 				p.Poster = s.postersFor(ps.reader)
+				p.ReaderEvidence = s.readerEvidenceFor(ps.reader)
 				p.Graph = rep != nil && (ready[ps.key] || s.cached(ps.key))
 				snap.Projects = append(snap.Projects, p)
 				rs.Projects++
