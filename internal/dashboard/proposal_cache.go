@@ -212,6 +212,21 @@ func (c proposalKind[T]) restore(s *Server, expected T, old *ReaderPresentation,
 					p := page.presentation
 					return &p
 				}
+				if redrawn(page.presentation, *old, parts[1]) {
+					// Only how the page is drawn changed (#674): the record is
+					// the one its card shows, so the page serves at once as
+					// it's drawn now, under its own identity. Its record is
+					// written under that identity for the next restart, and
+					// kept only to retry a write that failed; the old file
+					// goes once the restored snapshot is saved.
+					entry := &proposalEntry{directory: c.directory, page: page}
+					if s.writeProposal(entry, record) != nil {
+						entry.record = record
+					}
+					s.installProposal(c.inputKey(readerJSONHash(saved)), entry)
+					p := page.presentation
+					return &p
+				}
 			}
 		}
 	}

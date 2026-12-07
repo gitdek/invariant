@@ -123,6 +123,9 @@ type readerPage struct {
 	posters                  *PosterLinks
 	html, svg, poster, still []byte
 	download                 []byte
+	// evidence is the SHA-256 of the record a merged project's page was
+	// drawn from, which its card keeps as readerEvidence (#674).
+	evidence string
 }
 
 func readerHash(b []byte) string { return fmt.Sprintf("sha256:%x", sha256.Sum256(b)) }
@@ -731,6 +734,12 @@ func (e readerEvidence) posters(status string) (string, string) {
 	return poster, still
 }
 
+// readerPosterNote is a drawable chart's message once its poster is drawn:
+// the poster replays a behavior, and the page holds the full report.
+func readerPosterNote(s string) string {
+	return strings.Replace(s, "the full report is included in the image", "the poster's light replays one real behavior from TLC's graph, and the evidence page holds the full report", 1)
+}
+
 func makeReader(e readerEvidence) readerPage {
 	var comparison readerComparisonPresentation
 	status, message, svg := e.check(&comparison)
@@ -743,10 +752,7 @@ func makeReader(e readerEvidence) readerPage {
 		lede = readerChartMessage
 	}
 	if poster != "" {
-		posterNote := func(s string) string {
-			return strings.Replace(s, "the full report is included in the image", "the poster's light replays one real behavior from TLC's graph, and the evidence page holds the full report", 1)
-		}
-		message, lede = posterNote(message), posterNote(lede)
+		message, lede = readerPosterNote(message), readerPosterNote(lede)
 	}
 	p := ReaderPresentation{Status: status, Message: message, Commit: e.Commit, Format: readerFormat}
 	var bugPanels template.HTML
@@ -805,11 +811,19 @@ func makeReader(e readerEvidence) readerPage {
 	// The page's own hash versions its URL, so a redesign reaches readers at
 	// once while the evidence keeps its identity (#786).
 	p.Page = base + ".html?h=" + strings.TrimPrefix(readerHash(b.Bytes()), "sha256:")[:16]
-	return boundedBugPage(readerPage{repo: e.Repo, presentation: p, posters: posters, html: b.Bytes(), svg: []byte(svg), poster: []byte(poster), still: []byte(still)}, bugPanels != "")
+	return boundedBugPage(readerPage{repo: e.Repo, presentation: p, posters: posters, html: b.Bytes(), svg: []byte(svg), poster: []byte(poster), still: []byte(still),
+		evidence: readerJSONHash(e)}, bugPanels != "")
 }
 
 func (s *Server) keepReader(e readerEvidence) *ReaderPresentation {
 	page := makeReader(e)
+	s.keepReaderPage(e, page)
+	return &page.presentation
+}
+
+// keepReaderPage serves page, drawn from e, under its identity, and keeps e
+// under that identity for a restart.
+func (s *Server) keepReaderPage(e readerEvidence, page readerPage) {
 	key := strings.TrimPrefix(page.presentation.Fingerprint, "sha256:")
 	s.mu.Lock()
 	if s.readers == nil {
@@ -830,7 +844,6 @@ func (s *Server) keepReader(e readerEvidence) *ReaderPresentation {
 			s.logf("keeping reader evidence: %v", err)
 		}
 	}
-	return &page.presentation
 }
 
 // postersFor returns the poster links of a kept reader page, if it has any.
@@ -841,6 +854,17 @@ func (s *Server) postersFor(r *ReaderPresentation) *PosterLinks {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.readers[strings.TrimPrefix(r.Fingerprint, "sha256:")].posters
+}
+
+// readerEvidenceFor returns the digest of the evidence a kept reader page
+// was drawn from, for its card to keep (#674).
+func (s *Server) readerEvidenceFor(r *ReaderPresentation) string {
+	if r == nil {
+		return ""
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.readers[strings.TrimPrefix(r.Fingerprint, "sha256:")].evidence
 }
 
 func (s *Server) readerFile(key string) string { return filepath.Join(s.Cache, "readers", key+".json") }
@@ -898,9 +922,25 @@ func (s *Server) serveReader(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// redrawn says whether current, drawn now from evidence that still matches its
+// card, differs from the card's saved presentation old, whose cache file is at
+// key, only in how the page is drawn (#674). The outcome, commit, format and
+// words are the same, apart from the sentence about a chart's poster, which
+// comes and goes with the poster. Only the identity and the links it names
+// differ, and old names its own identity, key, as everything it published did.
+func redrawn(current, old ReaderPresentation, key string) bool {
+	page, _, _ := strings.Cut(old.Page, "?")
+	return current.Fingerprint != old.Fingerprint && old.Fingerprint == "sha256:"+key && page == "/reader/"+key+".html" &&
+		(old.SVG == "" || old.SVG == "/reader/"+key+".svg") && current.Status == old.Status && current.Commit == old.Commit &&
+		current.Format == old.Format && readerPosterNote(current.Message) == readerPosterNote(old.Message)
+}
+
 // Validate each persisted entry against both its immutable URL and the snapshot
 // card. Restore receipt sources too, so a failed refresh retains that evidence.
-// restoreReaders reports whether it rejected any cached reader evidence.
+// An entry whose identity changed only because its page is drawn differently
+// now is drawn again from its evidence when the card names that evidence by its
+// digest (#674). restoreReaders reports whether it rejected any cached reader
+// evidence.
 func (s *Server) restoreReaders(snap *Snapshot) (rejected bool) {
 	evidence := map[string][]readerEvidence{}
 	runs := map[string]*RunRef{}
@@ -939,17 +979,28 @@ func (s *Server) restoreReaders(snap *Snapshot) (rejected bool) {
 				saved, current := *old, page.presentation
 				saved.Page, _, _ = strings.Cut(saved.Page, "?")
 				current.Page, _, _ = strings.Cut(current.Page, "?")
-				ok = current == saved
-				if ok {
+				switch {
+				case current == saved:
 					s.mu.Lock()
 					if s.readers == nil {
 						s.readers = map[string]readerPage{}
 					}
 					s.readers[parts[1]] = page
 					s.mu.Unlock()
+				case p.ReaderEvidence != "" && p.ReaderEvidence == page.evidence && redrawn(page.presentation, *old, parts[1]):
+					// Only how the page is drawn changed (#674): the card names
+					// this very evidence, which validates as it did. The page
+					// serves at once as it's drawn now, under its new identity
+					// and never the old one, and its evidence is kept under the
+					// new identity for the next restart.
+					s.keepReaderPage(e, page)
+				default:
+					ok = false
+				}
+				if ok {
 					restored := projectOf(projectSource{dir: e.Dir, manifest: e.Manifest, lock: e.Lock, key: p.Model}, e.Report)
 					restored.Repo, restored.Graph = p.Repo, p.Graph
-					restored.Reader, restored.Poster = &page.presentation, page.posters
+					restored.Reader, restored.Poster, restored.ReaderEvidence = &page.presentation, page.posters, page.evidence
 					p = restored
 				}
 			}
