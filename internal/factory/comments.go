@@ -54,6 +54,9 @@ func post(title, body string, m Marker, closing ...string) string {
 // clippedPost composes a post, clipping its body to GitHub's limit unless
 // the post is an indivisible checked artifact.
 func clippedPost(title, body string, m Marker, closing ...string) string {
+	if m.Kind == KindProposal || m.Kind == KindForks {
+		body = documentsNotRead(m.Proposal) + body
+	}
 	marker, by := m.encode(), byline(m)
 	end := strings.Join(closing, "")
 	compose := func(body string) string {
@@ -67,6 +70,9 @@ func clippedPost(title, body string, m Marker, closing ...string) string {
 	}
 	if m.Kind == KindForks && (m.Proposal.HasPreviews() || m.ProposalRef != nil) {
 		return out
+	}
+	if (m.Kind == KindProposal || m.Kind == KindForks) && documentsNotRead(m.Proposal) != "" {
+		return out // every omission stays visible, even for a chart-free question
 	}
 	if len(out) <= maxComment {
 		return out

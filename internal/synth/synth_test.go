@@ -161,7 +161,8 @@ func TestPrompt(t *testing.T) {
 func TestClaudeCodeSandbox(t *testing.T) {
 	server := []string{"invariant", "mcp", "-formalize", "-parent-plan", "667", "-draft-context-endpoint", "http://127.0.0.1:12345/check-context",
 		"-draft-context-token", strings.Repeat("a", 64), "-draft-context-sha256", "sha256:" + strings.Repeat("b", 64), "/workspace"}
-	args, err := ClaudeCode{Model: "opus", BudgetUSD: 5, MaxTurns: 80}.args(Job{Prompt: "p", GateServer: server, Tools: []string{"check"}, allowance: "127.0.0.1:12346"})
+	contextDir := filepath.Join(t.TempDir(), "context")
+	args, err := ClaudeCode{Model: "opus", BudgetUSD: 5, MaxTurns: 80}.args(Job{Prompt: "p", GateServer: server, Tools: []string{"check"}, ReadOnlyPaths: []string{contextDir}, allowance: "127.0.0.1:12346"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +178,8 @@ func TestClaudeCodeSandbox(t *testing.T) {
 	if flags["--allowedTools"] != "Read,Write,Edit,Glob,Grep,mcp__invariant__check" {
 		t.Errorf("--allowedTools = %q", flags["--allowedTools"])
 	}
-	for _, deny := range []string{"Bash", "WebFetch", "WebSearch", "Task", "NotebookEdit", "Read(~/**)", "Grep(~/**)", "Glob(~/**)", "Write(~/**)", "Edit(~/**)"} {
+	for _, deny := range []string{"Bash", "WebFetch", "WebSearch", "Task", "NotebookEdit", "Read(~/**)", "Grep(~/**)", "Glob(~/**)", "Write(~/**)", "Edit(~/**)",
+		"Write(/" + contextDir + ")", "Write(/" + contextDir + "/**)", "Edit(/" + contextDir + ")", "Edit(/" + contextDir + "/**)"} {
 		if !strings.Contains(","+flags["--disallowedTools"]+",", ","+deny+",") {
 			t.Errorf("--disallowedTools lacks %s", deny)
 		}
@@ -514,7 +516,7 @@ func TestDriversUseTheHarness(t *testing.T) {
 
 // A reviewer reads, and has nothing else: no writing, no gate, no shell.
 func TestAReviewerOnlyReads(t *testing.T) {
-	args, err := ClaudeCode{Model: "opus", BudgetUSD: 1, MaxTurns: 30}.args(Job{Prompt: "p", ReadOnly: true})
+	args, err := ClaudeCode{Model: "opus", BudgetUSD: 1, MaxTurns: 30}.args(Job{Prompt: "p", ReadOnly: true, ReadOnlyPaths: []string{filepath.Join(t.TempDir(), "context")}})
 	if err != nil {
 		t.Fatal(err)
 	}
