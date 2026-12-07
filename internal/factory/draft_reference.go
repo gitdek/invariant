@@ -349,6 +349,15 @@ func validateDraftReceipt(p *formalize.Proposal, r *verify.Report, scope statech
 	if err := validateDraftOutcomes(p, r); err != nil {
 		return err
 	}
+	if err := r.ValidateReaderBugs(project.Lock{Bounds: p.Bounds, Statements: p.Statements}, []byte(p.View)); err != nil {
+		return err
+	}
+	if !draftEqual(p.Reader.Chart.BugPaths(), rr.Chart.BugPaths()) {
+		return fmt.Errorf("saved proposal known-bug paths differ from its receipt")
+	}
+	if p.Reader.Limitation != nil && rr.Limitation != nil && !draftEqual(p.Reader.Limitation.BugPaths, rr.Limitation.BugPaths) {
+		return fmt.Errorf("saved limited proposal known-bug paths differ from its receipt")
+	}
 	// The report names the pinned release; reader provenance hashes the jar
 	// actually used, which can differ in checking fixtures. Both independent
 	// readers must agree on that actual hash as well as the image and version.

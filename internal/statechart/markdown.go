@@ -164,6 +164,7 @@ func (c *Result) markdown(compact bool) string {
 		for _, fork := range slices.Sorted(maps.Keys(c.Preview.Choices)) {
 			fmt.Fprintf(&b, "\nPreviously authorized choice: %s = %s.\n", tableLiteral(fork), tableLiteral(c.Preview.Choices[fork]))
 		}
+		b.WriteString(BugPathsMarkdown(c.Report.BugPaths))
 		return b.String()
 	}
 	b.WriteString("```\n\n| State | Unavailable model actions | Violated invariants |\n| :-- | :-- | :-- |\n")
@@ -205,5 +206,6 @@ func (c *Result) markdown(compact bool) string {
 		}
 		fmt.Fprintf(&b, "\nJava image: %s. TLC jar SHA-256: %s.\n", tableLiteral(c.Report.Source.Tool.Image), tableLiteral(c.Report.Source.Tool.JarSHA256))
 	}
+	b.WriteString(BugPathsMarkdown(c.Report.BugPaths))
 	return b.String()
 }

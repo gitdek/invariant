@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/gitdek/invariant/internal/project"
 	"github.com/gitdek/invariant/internal/tla"
@@ -112,11 +113,11 @@ func comparisonEqual(a, b any) bool  { return bytes.Equal(comparisonJSON(a), com
 // Compare detaches its inputs and compares identities and concrete occurrence
 // multisets. Equal charts make no assertion about behavioral equivalence.
 func Compare(baseline, candidate ComparisonSnapshot) (*Comparison, error) {
-	a, err := canonicalSnapshot(baseline)
+	a, err := canonicalSnapshot(baseline, nil)
 	if err != nil {
 		return nil, fmt.Errorf("comparison baseline: %w", err)
 	}
-	b, err := canonicalSnapshot(candidate)
+	b, err := canonicalSnapshot(candidate, &a)
 	if err != nil {
 		return nil, fmt.Errorf("comparison candidate: %w", err)
 	}
@@ -135,6 +136,7 @@ func Compare(baseline, candidate ComparisonSnapshot) (*Comparison, error) {
 			}
 		}
 		if l != nil {
+			l.BugPaths = chart.Report.BugPaths
 			s.Chart, s.Limitation = nil, l
 		}
 	}
@@ -212,8 +214,19 @@ func (c *Comparison) Validated() (*Comparison, error) {
 	return want, nil
 }
 
-func canonicalSnapshot(s ComparisonSnapshot) (ComparisonSnapshot, error) {
-	b, err := json.Marshal(s)
+func canonicalSnapshot(s ComparisonSnapshot, checked *ComparisonSnapshot) (ComparisonSnapshot, error) {
+	// Source strings are immutable. Detach their map without repeatedly
+	// encoding large includes alongside the mutable chart and path evidence.
+	// Keep the historical JSON normalization for non-UTF-8 input.
+	shareSource := utf8.ValidString(s.Model) && utf8.ValidString(s.View)
+	for name, text := range s.Includes {
+		shareSource = shareSource && utf8.ValidString(name) && utf8.ValidString(text)
+	}
+	copy := s
+	if shareSource {
+		copy.Model, copy.View, copy.Includes = "", "", nil
+	}
+	b, err := json.Marshal(copy)
 	if err != nil {
 		return s, err
 	}
@@ -222,6 +235,9 @@ func canonicalSnapshot(s ComparisonSnapshot) (ComparisonSnapshot, error) {
 	d.UseNumber()
 	if err := d.Decode(&out); err != nil {
 		return s, err
+	}
+	if shareSource {
+		out.Model, out.View, out.Includes = s.Model, s.View, maps.Clone(s.Includes)
 	}
 	s = out
 	// Saved proposals omit empty includes, so no includes and an empty set
@@ -246,14 +262,20 @@ func canonicalSnapshot(s ComparisonSnapshot) (ComparisonSnapshot, error) {
 			return s, fmt.Errorf("invalid sibling include %q", name)
 		}
 	}
-	model, err := tla.Read(s.Model, s.Includes)
-	if err != nil {
-		return s, fmt.Errorf("captured model can't be read as TLC reads it: %w", err)
-	}
-	for _, st := range s.Lock.Statements {
-		pin, err := model.PinHash(st.Name, project.Model)
-		if err != nil || pin != st.SHA256 {
-			return s, fmt.Errorf("captured rule %s does not match model pin", st.Name)
+	// A view revision commonly retains the exact model and lock. Reuse only
+	// that source-pin check within this comparison, never chart or path facts.
+	sameSource := checked != nil && s.Model == checked.Model && maps.Equal(s.Includes, checked.Includes) &&
+		maps.Equal(s.Lock.Bounds, checked.Lock.Bounds) && slices.Equal(s.Lock.Statements, checked.Lock.Statements)
+	if !sameSource {
+		model, err := tla.Read(s.Model, s.Includes)
+		if err != nil {
+			return s, fmt.Errorf("captured model can't be read as TLC reads it: %w", err)
+		}
+		for _, st := range s.Lock.Statements {
+			pin, err := model.PinHash(st.Name, project.Model)
+			if err != nil || pin != st.SHA256 {
+				return s, fmt.Errorf("captured rule %s does not match model pin", st.Name)
+			}
 		}
 	}
 	var source Source
@@ -296,6 +318,15 @@ func canonicalSnapshot(s ComparisonSnapshot) (ComparisonSnapshot, error) {
 	}
 	if s.Limitation != nil {
 		if err := s.Limitation.ValidateSource(s.Module, s.Lock, 0); err != nil {
+			return s, err
+		}
+	}
+	paths := s.Chart.BugPaths()
+	if s.Limitation != nil {
+		paths = s.Limitation.BugPaths
+	}
+	if len(paths) > 0 {
+		if err := ValidateBugPaths(context.Background(), paths, s.Lock, source, BugSourceSnapshot(s.Model, s.View, s.Includes), []byte(s.View)); err != nil {
 			return s, err
 		}
 	}
@@ -531,6 +562,13 @@ func (c *Comparison) Markdown() string {
 	}
 	if c.Candidate.Chart != nil {
 		b.WriteString("Complete candidate chart:\n\n" + c.Candidate.Chart.Markdown())
+	} else if c.Candidate.Limitation != nil {
+		b.WriteString(BugPathsMarkdown(c.Candidate.Limitation.BugPaths))
+	}
+	if c.Baseline.Chart != nil {
+		b.WriteString(BugPathsMarkdown(c.Baseline.Chart.Report.BugPaths))
+	} else if c.Baseline.Limitation != nil {
+		b.WriteString(BugPathsMarkdown(c.Baseline.Limitation.BugPaths))
 	}
 	if c.Unavailable == nil {
 		b.WriteString(c.changeMermaid())
@@ -553,6 +591,7 @@ func (c *Comparison) CompactMarkdown() string {
 		fmt.Fprintf(&b, "%s: %s\n\n%s", side, TableLiteral(s.Name), BoundsMarkdown(s.Lock.Bounds))
 		if l := s.Limitation; l != nil {
 			b.WriteString(l.Description() + "\n\n")
+			b.WriteString(BugPathsMarkdown(l.BugPaths))
 		}
 	}
 	if c.Candidate.Chart != nil {
@@ -562,6 +601,9 @@ func (c *Comparison) CompactMarkdown() string {
 		b.WriteString("\nComplete baseline chart:\n\n" + c.Baseline.Chart.CompactMarkdown())
 	}
 	if c.Unavailable == nil {
+		if c.Baseline.Chart != nil {
+			b.WriteString(BugPathsMarkdown(c.Baseline.Chart.Report.BugPaths))
+		}
 		d := c.Visible
 		fmt.Fprintf(&b, "\nVisible changes: states added %d, removed %d, changed %d; arrows added %d, removed %d, changed %d.\n\n",
 			len(d.AddedStates), len(d.RemovedStates), len(d.ChangedStates), len(d.AddedArrows), len(d.RemovedArrows), len(d.ChangedArrows))

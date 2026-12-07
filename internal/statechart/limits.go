@@ -22,18 +22,19 @@ const (
 // Optional fields distinguish new dimensions without rewriting historical
 // concrete-500 evidence, whose serialized form and fingerprint are immutable.
 type Limitation struct {
-	Code            string `json:"code"`
-	Actual          int    `json:"actual"`
-	Limit           int    `json:"limit"`
-	Source          Source `json:"source"`
-	Kind            string `json:"kind,omitempty"`
-	ConcreteStates  int    `json:"concrete_states,omitempty"`
-	ProjectedStates *int   `json:"projected_states,omitempty"`
-	ViewChecked     *bool  `json:"view_checked,omitempty"`
-	Dimension       string `json:"dimension,omitempty"`
-	Representation  string `json:"representation,omitempty"`
-	Side            string `json:"side,omitempty"`
-	Unit            string `json:"unit,omitempty"`
+	BugPaths        []BugPath `json:"bug_paths,omitempty"`
+	Code            string    `json:"code"`
+	Actual          int       `json:"actual"`
+	Limit           int       `json:"limit"`
+	Source          Source    `json:"source"`
+	Kind            string    `json:"kind,omitempty"`
+	ConcreteStates  int       `json:"concrete_states,omitempty"`
+	ProjectedStates *int      `json:"projected_states,omitempty"`
+	ViewChecked     *bool     `json:"view_checked,omitempty"`
+	Dimension       string    `json:"dimension,omitempty"`
+	Representation  string    `json:"representation,omitempty"`
+	Side            string    `json:"side,omitempty"`
+	Unit            string    `json:"unit,omitempty"`
 }
 
 func (l *Limitation) Validate() error {
@@ -279,7 +280,43 @@ func EvidenceLimit(value any, source Source, concrete, projected int, side strin
 }
 
 func (c *Result) EvidenceLimit(title, side string) (*Limitation, error) {
-	return EvidenceLimit(c, c.Report.Source, int(c.Report.Counts["tlc_states"]), len(c.States), side, c.Markdown, c.SVG,
+	l, err := EvidenceLimit(c, c.Report.Source, int(c.Report.Counts["tlc_states"]), len(c.States), side, c.Markdown, c.SVG,
 		func() (string, error) { return c.Poster(PosterOptions{Title: title, Animated: true}) },
 		func() (string, error) { return c.Poster(PosterOptions{Title: title}) })
+	if l != nil {
+		l.BugPaths = c.Report.BugPaths
+	}
+	return l, err
+}
+
+// A limited projection still emits complete independent path evidence. It has
+// no projected chart with which to manufacture another projection limitation.
+func (l *Limitation) CheckBugPathVolume() error {
+	if l == nil || len(l.BugPaths) == 0 {
+		return nil
+	}
+	compact, err := json.Marshal(l)
+	if err != nil {
+		return err
+	}
+	indented, err := json.MarshalIndent(l, "", "  ")
+	if err != nil {
+		return err
+	}
+	svg, err := l.SVG()
+	if err != nil {
+		return err
+	}
+	for _, measure := range []struct {
+		name  string
+		bytes int
+	}{
+		{"compact_json", len(compact)}, {"indented_json", len(indented) + 1},
+		{"markdown", len(l.Description()) + len(BugPathsMarkdown(l.BugPaths))}, {"svg", len(svg)},
+	} {
+		if measure.bytes > MaxEvidenceBytes {
+			return fmt.Errorf("independent known-bug %s requires %d bytes, exceeding the complete output limit %d", measure.name, measure.bytes, MaxEvidenceBytes)
+		}
+	}
+	return nil
 }

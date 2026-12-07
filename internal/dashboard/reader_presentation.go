@@ -3,10 +3,114 @@ package dashboard
 import (
 	"encoding/json"
 	"fmt"
+	"html/template"
 	"strings"
 
+	"github.com/gitdek/invariant/internal/formalize"
 	"github.com/gitdek/invariant/internal/statechart"
 )
+
+// Only the shared native renderer creates this markup, after the caller has
+// validated the saved record. Path panels stay visible beside a poster or a
+// limited correct chart, rather than living only in a folded JSON record.
+func readerBugPanels(paths []statechart.BugPath) template.HTML {
+	if len(paths) == 0 {
+		return ""
+	}
+	svg, err := statechart.BugPathsSVG(paths)
+	if err != nil || len(svg) > statechart.MaxEvidenceBytes {
+		return ""
+	}
+	return template.HTML(`<section><h2>Checked known-bug paths</h2><div style="overflow:auto">` + svg + `</div></section>`)
+}
+
+func proposalBugPanels(p *formalize.Proposal) template.HTML {
+	if p == nil || p.Reader == nil {
+		return ""
+	}
+	r := p.Reader
+	paths := r.Chart.BugPaths()
+	if r.Limitation != nil {
+		paths = r.Limitation.BugPaths
+	}
+	if r.Comparison != nil {
+		paths = nil
+		for _, s := range []statechart.ComparisonSnapshot{r.Comparison.Candidate, r.Comparison.Baseline} {
+			paths = append(paths, s.Chart.BugPaths()...)
+			if s.Limitation != nil {
+				paths = append(paths, s.Limitation.BugPaths...)
+			}
+		}
+	}
+	return readerBugPanels(paths)
+}
+
+func proposalHasBugPaths(p *formalize.Proposal) bool {
+	if p == nil {
+		return false
+	}
+	if r := p.Reader; r != nil {
+		if len(r.Chart.BugPaths()) > 0 || r.Limitation != nil && len(r.Limitation.BugPaths) > 0 {
+			return true
+		}
+		if c := r.Comparison; c != nil {
+			for _, s := range []statechart.ComparisonSnapshot{c.Candidate, c.Baseline} {
+				if len(s.Chart.BugPaths()) > 0 || s.Limitation != nil && len(s.Limitation.BugPaths) > 0 {
+					return true
+				}
+			}
+		}
+	}
+	for _, f := range p.Forks {
+		for _, o := range f.Options {
+			if o.Preview != nil && proposalHasBugPaths(o.Preview.Model) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Bound the complete page too: its folded source record and inline paths may
+// together exceed the budget even when each saved companion fits. Keep any
+// complete fitting native image available and explain the page limitation.
+func boundedBugPage(page readerPage, paths bool) readerPage {
+	if !paths {
+		return page
+	}
+	var exceeded []string
+	for _, output := range []struct {
+		name string
+		data []byte
+	}{
+		{"HTML", page.html}, {"SVG", page.svg}, {"animated poster", page.poster}, {"still poster", page.still},
+	} {
+		if len(output.data) > statechart.MaxEvidenceBytes {
+			exceeded = append(exceeded, fmt.Sprintf("%s requires %d bytes", output.name, len(output.data)))
+		}
+	}
+	if len(exceeded) == 0 {
+		return page
+	}
+	message := "Complete reader output unavailable: " + strings.Join(exceeded, "; ") + fmt.Sprintf("; limit %d bytes. No representation is clipped.", statechart.MaxEvidenceBytes)
+	if len(page.svg) > statechart.MaxEvidenceBytes {
+		page.svg = nil
+	}
+	page.poster, page.still, page.posters = nil, nil, nil
+	p := &page.presentation
+	p.Status, p.Message = "reader_output", message
+	const format = "complete known-bug page output limitation v1"
+	p.Fingerprint = readerHash(readerJSON([]string{p.Fingerprint, message, format}))
+	base := "/reader/" + strings.TrimPrefix(p.Fingerprint, "sha256:")
+	p.Page, p.SVG = base+".html", ""
+	var image string
+	if len(page.svg) > 0 {
+		p.SVG = base + ".svg"
+		image = `<p>Complete native evidence:</p><a href="` + p.SVG + `">Open SVG</a><img style="max-width:100%;height:auto" src="` + p.SVG + `" alt="Complete checked reader evidence">`
+	}
+	page.html = []byte(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Reader output limitation</title></head><body><main><h1>Reader output limitation</h1><p>` + template.HTMLEscapeString(message) + `</p>` + image + `</main></body></html>`)
+	return page
+}
 
 // Presentation wording never replaces a retained limitation or its identity.
 func readerNumber(n int) string {
