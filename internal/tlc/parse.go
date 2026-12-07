@@ -103,6 +103,11 @@ const (
 	codeCheckingTemporal = 2192
 	codeTemporalDone     = 2267
 	codeImplied          = 2212
+	// "The variable x was changed while it is specified as UNCHANGED", the
+	// warning TLC prints at class 3 when an UNCHANGED conjunct meets a
+	// variable an earlier conjunct of the same step primed to another value.
+	// Only graph completion reads it (#982); it isn't informational to Parse.
+	codeUnchangedChanged = 2143
 )
 
 // informational codes never signal a failure on their own.
