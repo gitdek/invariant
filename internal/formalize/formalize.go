@@ -99,7 +99,8 @@ type Draft struct {
 // of their text, and Hash identifies the whole proposal.
 type Proposal struct {
 	Draft
-	ModuleText string            `json:"module_text"` // the whole module: the statements and the draft model
+	Documents  *Documents        `json:"documents,omitempty"` // caller-owned availability, outside the ratification hash
+	ModuleText string            `json:"module_text"`         // the whole module: the statements and the draft model
 	Hash       string            `json:"hash,omitempty"`
 	View       string            `json:"view,omitempty"`
 	Includes   map[string]string `json:"includes,omitempty"`

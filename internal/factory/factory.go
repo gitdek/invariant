@@ -105,6 +105,7 @@ type Repo interface {
 	RevParse(ctx context.Context, ref string) (string, error)
 	Show(ctx context.Context, ref, file string) ([]byte, error)
 	Repository(ctx context.Context, ref string) (*repository.Snapshot, error)
+	DraftDocuments(ctx context.Context, commit string) (*repository.DraftDocuments, error)
 	Workflows(ctx context.Context, ref string) (map[string]string, error)
 	Export(ctx context.Context, ref string, paths []string, dst string) error
 	Scope(ctx context.Context, base, head string, issue int) (scope.Result, error)
@@ -1351,6 +1352,18 @@ func (f *Factory) formalize(ctx context.Context, t Thread, cause Command, answer
 		}
 		ctx = plumbing.WithRepositoryRuntime(ctx, snapshot, f.RepositoryDependencies)
 	}
+	// Resolve once, even for a new project's first draft. An amendment may
+	// retain its older capture below; every added source follows that commit.
+	var sourceCommit string
+	if !prd && req.Plumbing == "" {
+		if err := f.Repo.Fetch(ctx); err != nil {
+			return err
+		}
+		sourceCommit, err = f.Repo.RevParse(ctx, "origin/"+f.Base)
+		if err != nil {
+			return err
+		}
+	}
 	// A Project: line names the project the issue changes, or where a new
 	// one goes (D-0045).
 	var newDir string
@@ -1358,7 +1371,7 @@ func (f *Factory) formalize(ctx context.Context, t Thread, cause Command, answer
 		if problem := badDir(dir); problem != "" {
 			return stuck("The issue names the project `" + dir + "`, but " + problem + ".")
 		}
-		cur, err := f.current(ctx, dir)
+		cur, err := f.currentAt(ctx, dir, sourceCommit)
 		if err != nil {
 			return err
 		}
@@ -1378,6 +1391,9 @@ func (f *Factory) formalize(ctx context.Context, t Thread, cause Command, answer
 		}
 		if cur != nil {
 			req.Current, req.Language = cur, cur.Manifest.Language
+			if cur.Commit != "" {
+				sourceCommit = cur.Commit
+			}
 			base = project.ProposalHash(cur.Lock.Bounds, cur.Lock.Statements)
 		} else {
 			newDir = dir
@@ -1399,13 +1415,16 @@ func (f *Factory) formalize(ctx context.Context, t Thread, cause Command, answer
 			return err
 		}
 		defer os.RemoveAll(root)
-		if err := f.Repo.Fetch(ctx); err != nil {
-			return err
-		}
-		if err := f.Repo.Export(ctx, "origin/"+f.Base, paths, root); err != nil {
+		if err := f.Repo.Export(ctx, sourceCommit, paths, root); err != nil {
 			return stuck(fmt.Sprintf("The issue names code to check, and I couldn't read it on `%s`: %v", f.Base, err))
 		}
 		req.Existing, req.Language = &formalize.Existing{Paths: paths, Root: root}, "typescript"
+	}
+	if sourceCommit != "" {
+		req.Documents, err = f.draftDocuments(ctx, sourceCommit, req, t)
+		if err != nil {
+			return err
+		}
 	}
 	// The issue's agent drafts it (#173). One the watcher can't run, or
 	// doesn't know, gets an answer instead, with nothing drafted.
@@ -1628,6 +1647,7 @@ func draftStepName(cause Command) string {
 // and its result name the agent (#179).
 func (f *Factory) draft(ctx context.Context, n int, step, agent string, form Formalizer, req formalize.Request, publication draftPublication) (*savedDraftResult, error) {
 	authority := req.CheckContext()
+	documents := req.Documents.Record()
 	// The formalizer receives the request, not ownership of the publication
 	// metadata and previous proposal retained for recovery.
 	b, err := json.Marshal(publication)
@@ -1697,6 +1717,12 @@ func (f *Factory) draft(ctx context.Context, n int, step, agent string, form For
 	res.Problem = localPaths(res.Problem, f.Work)
 	complete := &savedDraftResult{Result: *res, Publication: &publication}
 	complete.CheckContext = &authority
+	complete.Documents = documents
+	if complete.Proposal != nil {
+		proposal := *complete.Proposal
+		complete.Proposal = &proposal
+		complete.Proposal.Documents = documents.ProposalRecord()
+	}
 	applyDraftPublication(complete)
 	saved, err := f.saveResult(ctx, complete, fmt.Sprintf("invariant: the result of a draft for #%d by %s", n, agent), "")
 	if err != nil {
@@ -1966,9 +1992,16 @@ func (f *Factory) current(ctx context.Context, dir string) (*formalize.Current, 
 	if err != nil {
 		return nil, err
 	}
+	return f.currentAt(ctx, dir, ref)
+}
+
+func (f *Factory) currentAt(ctx context.Context, dir, ref string) (*formalize.Current, error) {
 	b, err := f.Repo.Show(ctx, ref, dir+"/.invariant/invariant.json")
-	if err != nil {
+	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
+	}
+	if err != nil {
+		return nil, err
 	}
 	c := &formalize.Current{Dir: dir, Commit: ref}
 	if err := json.Unmarshal(b, &c.Manifest); err != nil {

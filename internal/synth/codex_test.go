@@ -202,7 +202,8 @@ func TestCodexRunsABuildsJobHeadless(t *testing.T) {
 	t.Run("caller context reference", func(t *testing.T) {
 		server := []string{"/bin/invariant", "mcp", "-formalize", "-parent-plan", "667", "-draft-context-endpoint", "http://127.0.0.1:12345/check-context",
 			"-draft-context-token", strings.Repeat("a", 64), "-draft-context-sha256", "sha256:" + strings.Repeat("b", 64), ws}
-		draftArgs, err := c.args(Job{Workspace: ws, Prompt: "draft", GateServer: server, Tools: []string{"check"}, Effort: "max", allowance: "127.0.0.1:12346"}, t.TempDir())
+		contextDir := filepath.Join(ws, "context")
+		draftArgs, err := c.args(Job{Workspace: ws, Prompt: "draft", GateServer: server, Tools: []string{"check"}, Effort: "max", ReadOnlyPaths: []string{contextDir}, allowance: "127.0.0.1:12346"}, t.TempDir())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -216,6 +217,9 @@ func TestCodexRunsABuildsJobHeadless(t *testing.T) {
 		for i, a := range args {
 			if i == 0 || args[i-1] != "-c" || strings.HasPrefix(a, "mcp_servers.") || strings.HasPrefix(a, "shell_environment_policy.set=") {
 				continue
+			}
+			if strings.HasPrefix(a, "permissions.invariant.filesystem=") {
+				a = strings.TrimSuffix(a, "}") + ", " + tomlString(contextDir) + `="read"}`
 			}
 			if !containsRun(draftArgs, []string{"-c", a}) {
 				t.Errorf("modeled checker lost setting %s", a)
@@ -246,7 +250,7 @@ func TestStampingAddsATimeToAnEvent(t *testing.T) {
 // (D-0087).
 func TestCodexReviewsReadOnly(t *testing.T) {
 	c, dir, ws := codexRig(t, codexRun)
-	if _, err := c.Run(context.Background(), Job{Workspace: ws, Prompt: "review", ReadOnly: true}); err != nil {
+	if _, err := c.Run(context.Background(), Job{Workspace: ws, Prompt: "review", ReadOnly: true, ReadOnlyPaths: []string{filepath.Join(ws, "context")}}); err != nil {
 		t.Fatal(err)
 	}
 	args := strings.Split(strings.TrimSpace(standInFile(t, dir, "args")), "\n")
