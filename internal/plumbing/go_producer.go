@@ -34,6 +34,9 @@ type GoAcceptanceRun struct {
 	prepared    RepositoryPreparedProcess
 	err         error
 	closed      bool
+	// hidden names the Go test files the build added to the pinned test's
+	// package, relative to the part. The binary is built without them (#870).
+	hidden []string
 }
 
 // StartGoAcceptance reuses selection and discovery before preparing the host
@@ -94,7 +97,14 @@ func StartGoAcceptance(ctx context.Context, part repository.Part, test Test, sou
 // collector. It must not mint another ID or repeat selection with new authority.
 func (run *GoAcceptanceRun) start(ctx context.Context, part repository.Part) error {
 	in := run.invocation
-	binary, err := prepareGoTesting(ctx, run.environment, in)
+	binary, err := prepareGoTesting(ctx, run.environment, in, run.hidden)
+	var without *goWithoutAddedTests
+	if errors.As(err, &without) {
+		// Name the files as the repository does.
+		for i, file := range without.files {
+			without.files[i] = path.Join(part.Directory, file)
+		}
+	}
 	if err != nil {
 		return err
 	}

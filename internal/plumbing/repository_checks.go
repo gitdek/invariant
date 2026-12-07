@@ -338,8 +338,14 @@ func (s Sandbox) checkRepository(parent context.Context, root string, plan *Plan
 			return result, err
 		}
 	}
+	// The Go test files the build added, by part: the plan's pinned tests
+	// and the packages' existing tests are judged without them (#870).
+	var addedTests map[string][]string
 	if !base {
 		if err := checkRegressionPolicy(execution, s.Original, src, plan); err != nil {
+			return result, err
+		}
+		if addedTests, err = s.addedGoTestsByPart(execution, src, plan); err != nil {
 			return result, err
 		}
 	}
@@ -451,6 +457,19 @@ func (s Sandbox) checkRepository(parent context.Context, root string, plan *Plan
 				return result, err
 			}
 			command.Status = "running"
+			if phase == "test" && len(addedTests[part.Name]) > 0 {
+				out, err := runGoExistingTests(execution, environment, src, part, addedTests[part.Name])
+				if out != nil || err != nil {
+					result.Output += fmt.Sprintf("%s/test without the Go test files the build added:\n%s\n", part.Name, out)
+				}
+				if err = errors.Join(err, execution.Err()); err != nil {
+					command.Status = "failed"
+					command.Reason = err.Error()
+					result.TimedOut = errors.Is(execution.Err(), context.DeadlineExceeded) && ctx.Err() == nil
+					result.Problems = append(result.Problems, fmt.Sprintf("part %q %s: %v", part.Name, phase, err))
+					return result, nil
+				}
+			}
 			out, err := runRepositoryCommand(execution, environment, slices.Clone(part.Commands[phase].Argv))
 			result.Output += fmt.Sprintf("%s/%s:\n%s\n", part.Name, phase, out)
 			err = errors.Join(err, execution.Err())
@@ -554,7 +573,25 @@ func (s Sandbox) checkRepository(parent context.Context, root string, plan *Plan
 			var out []byte
 			var err error
 			if goRuntime {
-				evidence, out, err = runRepositoryGoAcceptance(execution, part, invocation, transport)
+				// The pinned test's binary hides the Go test files the build
+				// added to its package (#870), so a file that can't be placed
+				// in its part stops the check rather than building with them.
+				file, fileErr := goAcceptanceFile(part, test.File)
+				if fileErr != nil {
+					return result, fmt.Errorf("accept %s: %w", test.Identity(), fileErr)
+				}
+				evidence, out, err = runRepositoryGoAcceptance(execution, part, invocation, transport, goAddedTestsIn(addedTests[part.Name], path.Dir(file))...)
+				var without *goWithoutAddedTests
+				if errors.As(err, &without) && execution.Err() == nil {
+					// The pinned test fails as judged: what it needs is only
+					// in a file the build added (#870).
+					result.Output += fmt.Sprintf("accept %s:\n%s\n", test.Identity(), out)
+					record := &result.TestResults[j]
+					record.Package, record.Kind, record.Status, record.Reason = expected.Package, "compile", "failed", without.Error()
+					result.Accepted[test.Identity()] = false
+					result.Problems = append(result.Problems, fmt.Sprintf("accept %s: %v", test.Identity(), without))
+					continue
+				}
 			} else if pytestRuntime {
 				evidence, out, err = runRepositoryPytestAcceptance(execution, part, invocation, transport)
 			} else if nodeRuntime {

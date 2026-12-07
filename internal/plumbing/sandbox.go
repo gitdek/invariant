@@ -81,6 +81,12 @@ var sandboxRunner string
 //go:embed sandbox_compile_helper.go.txt
 var sandboxCompileHelper string
 
+// goStandingTests is what both Go compiler helpers leave to the compiler.
+// Each is built with it beside it, as standing.go (#858, #859).
+//
+//go:embed go_standing_tests.go.txt
+var goStandingTests string
+
 // sandboxGit is git configuration every process in the sandbox gets from
 // its environment, which git reads even when a test blanks its global and
 // system config: no background maintenance or garbage collection. A commit
@@ -380,6 +386,9 @@ func (s Sandbox) run(ctx context.Context, root string, plan *Plan, started time.
 		return Result{}, err
 	}
 	if err := os.WriteFile(filepath.Join(runnerDir, "compile.go"), []byte(sandboxCompileHelper), 0o600); err != nil {
+		return Result{}, err
+	}
+	if err := os.WriteFile(filepath.Join(runnerDir, "standing.go"), []byte(goStandingTests), 0o600); err != nil {
 		return Result{}, err
 	}
 	deadline, _ := ctx.Deadline()

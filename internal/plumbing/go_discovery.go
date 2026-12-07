@@ -140,18 +140,28 @@ func (a GoRepositoryAcceptanceAdapter) Discover(ctx context.Context, part reposi
 	return discovery, nil
 }
 
-// This only consumes arguments that Select has validated, preserving spellings.
+// Discovery gives this arguments Select has validated, and it preserves their
+// spellings. A part's declared test command, or a test_one no pinned test
+// selected, hasn't been validated (#870): it may spell a flag with two
+// dashes, as the go command allows, a value flag it ends with gives no
+// policy, and what follows -args is the test binary's.
 func goDiscoveryBuildFlags(argv []string) []string {
 	var flags []string
-	for i := 2; i < len(argv); i++ {
+	for i := 2; i < len(argv) && argv[i] != "-args" && argv[i] != "--args"; i++ {
 		flag, _, equal := strings.Cut(argv[i], "=")
+		if strings.HasPrefix(flag, "--") {
+			flag = flag[1:]
+		}
 		switch flag {
 		case "-tags", "-p", "-mod", "-race", "-trimpath":
-			flags = append(flags, argv[i])
 			if !equal && flag != "-race" && flag != "-trimpath" {
-				i++
+				if i+1 == len(argv) {
+					break
+				}
 				flags = append(flags, argv[i])
+				i++
 			}
+			flags = append(flags, argv[i])
 		}
 	}
 	return flags
