@@ -15,6 +15,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/gitdek/invariant/internal/toolchain"
 )
@@ -92,6 +93,21 @@ func (c ClaudeCode) args(job Job) ([]string, error) {
 	for _, t := range tools {
 		allowed += ",mcp__invariant__" + t
 	}
+	denied := "Bash,WebFetch,WebSearch,Task,NotebookEdit,Read(~/**),Edit(~/**),Write(~/**),Glob(~/**),Grep(~/**)"
+	paths, err := jobReadOnlyPaths(job)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range paths {
+		if strings.ContainsAny(p, ",()*?[]\\") || strings.ContainsFunc(p, unicode.IsControl) {
+			return nil, fmt.Errorf("read-only context path cannot be expressed as a literal permission: %q", p)
+		}
+		// Absolute permission patterns start with //, including the slash
+		// already at the start of the absolute path.
+		for _, tool := range []string{"Write", "Edit"} {
+			denied += "," + tool + "(/" + p + ")," + tool + "(/" + p + "/**)"
+		}
+	}
 	return append([]string{
 		"-p", job.Prompt,
 		"--output-format", "stream-json", "--verbose",
@@ -103,7 +119,7 @@ func (c ClaudeCode) args(job Job) ([]string, error) {
 		// pre-approves some of them.
 		"--tools", fileTools,
 		"--allowedTools", allowed,
-		"--disallowedTools", "Bash,WebFetch,WebSearch,Task,NotebookEdit,Read(~/**),Edit(~/**),Write(~/**),Glob(~/**),Grep(~/**)",
+		"--disallowedTools", denied,
 		"--permission-mode", "acceptEdits",
 		"--setting-sources", "project",
 		"--no-session-persistence",

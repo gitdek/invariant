@@ -242,6 +242,9 @@ func validateDraftResult(r *formalize.Result) error {
 	if p.Plan != nil || p.IssuePlan != nil || r.CheckContext.Planning != "" {
 		return fmt.Errorf("saved draft references require modeled evidence")
 	}
+	if !draftEqual(p.Documents, r.Documents.ProposalRecord()) {
+		return fmt.Errorf("saved proposal document availability disagrees with its run")
+	}
 	// Ratification writes where the proposal says, and a payload whose digest
 	// matches can still say anything there. Hold a saved directory, module
 	// and slug to the rules any proposal meets before it's ratified.

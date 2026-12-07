@@ -215,7 +215,20 @@ func (c Clone) Manifests(ctx context.Context, ref string) ([]string, error) {
 func (c Clone) Show(ctx context.Context, ref, file string) ([]byte, error) {
 	defer c.lock()()
 	out, err := c.git(ctx, "show", ref+":"+file)
+	if err != nil {
+		// Only a successful tree lookup can establish absence. A missing
+		// object, bad ref or failed Git process must stop a draft.
+		found, lookupErr := c.git(ctx, "--literal-pathspecs", "ls-tree", "-z", ref, "--", file)
+		if lookupErr == nil && found == "" {
+			return nil, fmt.Errorf("%s at %s: %w", file, ref, os.ErrNotExist)
+		}
+	}
 	return []byte(out), err
+}
+
+func (c Clone) DraftDocuments(ctx context.Context, commit string) (*repository.DraftDocuments, error) {
+	defer c.lock()()
+	return repository.ReadDraftDocuments(ctx, c.Dir, commit)
 }
 
 // Repository reads only the resolved committed tree, never the clone's index

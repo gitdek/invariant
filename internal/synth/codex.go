@@ -243,14 +243,19 @@ func (t *ticket) done() {
 // agent's workspace is, is denied too, so a run reads no other's. Codex's
 // minimal files include the shared temporary directories, /tmp among them,
 // which its commands may also write.
-func (c Codex) profile(readOnly bool) []string {
+func (c Codex) profile(readOnly bool, paths ...string) []string {
 	base, fs := ":workspace", []string{`":root"="deny"`, `":minimal"="read"`, `":tmpdir"="deny"`}
 	if readOnly {
 		// The read-only profile reads everything, so once everything is
 		// denied, the workspace is named again.
 		base, fs = ":read-only", append(fs, `":workspace_roots"="read"`)
 	}
-	for _, p := range c.reads() {
+	seen := map[string]bool{}
+	for _, p := range append(c.reads(), paths...) {
+		if seen[p] {
+			continue
+		}
+		seen[p] = true
 		fs = append(fs, tomlString(p)+`="read"`)
 	}
 	return []string{
@@ -334,7 +339,11 @@ func (c Codex) args(job Job, tmp string) ([]string, error) {
 		"-c", `shell_environment_policy.inherit="core"`,
 		"-c", c.commandEnv(tmp),
 	)
-	args = append(args, c.profile(job.ReadOnly)...)
+	paths, err := jobReadOnlyPaths(job)
+	if err != nil {
+		return nil, err
+	}
+	args = append(args, c.profile(job.ReadOnly, paths...)...)
 	if !job.ReadOnly {
 		if len(job.GateServer) == 0 {
 			return nil, errors.New("codex needs Invariant's MCP server for this job")
