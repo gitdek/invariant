@@ -39,8 +39,9 @@ import (
 // Every successful SVG path is a separate g[data-bug-path="<name>"], containing
 // g[data-trace-index="N"] nodes, readable numbered labels and directed paths.
 // These are accessibility/inspection hooks, not a layout or color prescription.
-// Markdown and CompactMarkdown each show a separate complete numbered Mermaid
-// path per successful check, exact says words, bounds/source and true endings.
+// Markdown shows a separate complete numbered Mermaid path per successful
+// check, exact says words, bounds/source and true endings. CompactMarkdown
+// gives each check one row, and its caller links the complete record (#992).
 
 func bug669JSON(t *testing.T, v any) []byte {
 	t.Helper()
@@ -394,15 +395,31 @@ func TestKnownBug669SVGAndMarkdownPanels(t *testing.T) {
 			t.Fatalf("SVG visible report lost %q", want)
 		}
 	}
-	for _, md := range []string{c.Markdown(), c.CompactMarkdown()} {
-		decoded := html.UnescapeString(md)
-		if strings.Count(md, "```mermaid") < 5 {
-			t.Fatal("known bugs lack separate complete Mermaid panels")
+	md := c.Markdown()
+	decoded := html.UnescapeString(md)
+	if strings.Count(md, "```mermaid") < 5 {
+		t.Fatal("known bugs lack separate complete Mermaid panels")
+	}
+	for _, want := range []string{"bad-a", "bad-b", "spin", "stall", "Lose <a result> & keep going.", "Every job eventually finishes.", "operator Broken is undefined", "expected Owned to be violated; TLC found Safe violated", "Workers", "Local.tla", "loop", "stutter", "shortest"} {
+		if !strings.Contains(strings.ToLower(decoded), strings.ToLower(want)) {
+			t.Fatalf("Markdown lost %q", want)
 		}
-		for _, want := range []string{"bad-a", "bad-b", "spin", "stall", "Lose <a result> & keep going.", "Every job eventually finishes.", "operator Broken is undefined", "expected Owned to be violated; TLC found Safe violated", "Workers", "Local.tla", "loop", "stutter", "shortest"} {
-			if !strings.Contains(strings.ToLower(decoded), strings.ToLower(want)) {
-				t.Fatalf("Markdown lost %q", want)
-			}
+	}
+	// A compact report gives each check one row instead, and its caller
+	// links the complete paths in the saved record (#992).
+	compact := c.CompactMarkdown()
+	if strings.Count(compact, "```mermaid") != 1 || strings.Contains(compact, "flowchart") {
+		t.Fatal("a compact report draws a known-bug path instead of its row")
+	}
+	for _, name := range []string{"BadA", "BadB", "Spin", "Stall", "Miss", "Failed", "Absent", "WrongRule"} {
+		if strings.Count(compact, "\n| "+name+" | ") != 1 {
+			t.Fatalf("compact Markdown has no single row for %s", name)
+		}
+	}
+	decoded = html.UnescapeString(compact)
+	for _, want := range []string{"operator Broken is undefined", "expected Owned to be violated; TLC found Safe violated", "loop", "stutter", "shortest"} {
+		if !strings.Contains(strings.ToLower(decoded), strings.ToLower(want)) {
+			t.Fatalf("compact Markdown lost %q", want)
 		}
 	}
 }

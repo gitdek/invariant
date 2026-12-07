@@ -63,6 +63,17 @@ func TestKnownBugComparisonNamesEachSidesPaths(t *testing.T) {
 	}
 	for name, text := range map[string]string{"full": c.Markdown(), "compact": c.CompactMarkdown()} {
 		t.Run(name, func(t *testing.T) {
+			if name == "compact" {
+				// A compact comparison gives each side's path one row, in
+				// candidate, baseline order, under that side's name (#992).
+				const row = "\n| Bad | Safe | Safe | yes | 3 states, TLC's shortest safety counterexample |\n"
+				candidate := strings.Index(text, "Complete candidate chart:")
+				heading := strings.Index(text, "Baseline known-bug counterexamples:")
+				if candidate < 0 || heading < candidate || strings.Count(text[candidate:heading], row) != 1 || strings.Count(text[heading:], row) != 1 || strings.Contains(text, "flowchart TD") {
+					t.Fatalf("expected the candidate chart and then one row per side, the baseline's under its heading:\n%s", text)
+				}
+				return
+			}
 			candidate := strings.Index(text, "Complete candidate chart:")
 			first := strings.Index(text, "**Known-bug counterexample**")
 			last := strings.LastIndex(text, "**Known-bug counterexample**")

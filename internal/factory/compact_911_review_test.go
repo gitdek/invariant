@@ -19,8 +19,9 @@ import (
 
 // #911's build got no second look, and the review that followed found what
 // these tests hold. A compact comment is what a person ratifies or answers
-// from, so it keeps the TLA+ of what an amendment changes and says where a
-// proposal's or a question's is; no sentence in one sends its reader below to
+// from, so it keeps the TLA+ of what an amendment changes, or says which of
+// it the saved record holds (#992), and says where a proposal's or a
+// question's is; no sentence in one sends its reader below to
 // something that isn't there; a record saved without its publication is
 // refused, never retried without end; a name in a code span reads as itself;
 // and the dashboard's address names a host. The rest hold what a compact
@@ -62,7 +63,8 @@ func review911Amendment(t *testing.T, edit func(*formalize.Proposal)) (*formaliz
 // and an invariant loosened in TLA+ alone, under wording that stays as it
 // was, left a compact comment nothing to compare: the warning, and the same
 // sentence twice. That TLA+ is what a person approves, so it counts toward
-// the size a compact comment must fit and is never cut to make it fit. A
+// the size a compact comment must fit and is never cut to make it fit: one
+// that doesn't fit leaves it whole to the saved record, and says so (#992). A
 // statement the section has nothing to show for is compared in the complete
 // record, and its warning says so.
 func TestCompact911ReviewAmendmentKeepsWhatChangesInTLA(t *testing.T) {
@@ -91,7 +93,8 @@ func TestCompact911ReviewAmendmentKeepsWhatChangesInTLA(t *testing.T) {
 	}
 
 	// The text a person approves is never cut, so one too long for a comment
-	// leaves it for its caller to refuse.
+	// leaves it for its caller, which leaves it whole to the saved record or
+	// refuses (#992).
 	long := was + strings.Repeat(" + 0", maxComment/4)
 	p, current = review911Amendment(t, func(p *formalize.Proposal) { p.ModuleText = strings.Replace(p.ModuleText, was, long, 1) })
 	m = Marker{Kind: KindProposal, Proposal: p, ProposalRef: review911Reference}
