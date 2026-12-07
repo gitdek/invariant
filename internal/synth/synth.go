@@ -46,6 +46,9 @@ type Job struct {
 	// ReadOnly gives the agent only the tools that read files, and no gate:
 	// a reviewer's job (D-0086).
 	ReadOnly bool
+	// ReadOnlyPaths protects caller-supplied context inside a writable job.
+	// Relative paths are resolved from Workspace; directories include children.
+	ReadOnlyPaths []string
 	// Effort is how hard the agent thinks, in place of the backend's own. Only
 	// a build's fallback run names one (D-0125); every first run leaves it
 	// empty, and thinks at the backend's own effort.
@@ -65,6 +68,26 @@ type Job struct {
 	// allowance is where the run keeps its tool calls, for every server it
 	// starts to count against (#261).
 	allowance string
+}
+
+func jobReadOnlyPaths(job Job) ([]string, error) {
+	var paths []string
+	for _, name := range job.ReadOnlyPaths {
+		if name == "" {
+			return nil, fmt.Errorf("empty read-only context path")
+		}
+		if !filepath.IsAbs(name) {
+			name = filepath.Join(job.Workspace, name)
+		}
+		absolute, err := filepath.Abs(name)
+		if err != nil {
+			return nil, err
+		}
+		if !slices.Contains(paths, absolute) {
+			paths = append(paths, absolute)
+		}
+	}
+	return paths, nil
 }
 
 // Usage is how the agent's run went, by the agent's own account.

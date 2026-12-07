@@ -34,6 +34,7 @@ type Request struct {
 	Previous        *Proposal  // the draft people asked to revise, if any
 	Current         *Current   // the project an amendment changes, if any (D-0045)
 	Existing        *Existing  // the existing code the issue asks the factory to check, if any (D-0054)
+	Documents       *Documents // committed source material and caller-owned availability (#927)
 	// Plumbing is the base branch, exported, for a plumbing issue: the
 	// agent plans a change to it instead of drafting statements (D-0105).
 	Plumbing string
@@ -134,6 +135,7 @@ type Formalizer struct {
 
 // Result is how a formalization went.
 type Result struct {
+	Documents       *Documents       `json:"documents,omitempty"`
 	CheckContext    *CheckContext    `json:"check_context,omitempty"`
 	Proposal        *Proposal        `json:"proposal,omitempty"` // forks to ask, a reason the issue is unsupported, or a draft to ratify
 	Report          *verify.Report   `json:"report,omitempty"`   // the factory's own check of a draft to ratify
@@ -175,6 +177,16 @@ func (f Formalizer) Formalize(ctx context.Context, req Request, out string) (*Re
 	defer closeContext()
 	if err := writeFile(filepath.Join(ws, "request.md"), req.Markdown()); err != nil {
 		return nil, err
+	}
+	documents := req.Documents.Record()
+	cleanupDocuments, err := stageDocuments(ws, req.Documents)
+	if err != nil {
+		return nil, err
+	}
+	defer cleanupDocuments()
+	var readOnlyPaths []string
+	if documents != nil {
+		readOnlyPaths = []string{filepath.Join(ws, "context")}
 	}
 	if c := req.Current; c != nil {
 		if err := seedAmendment(ws, c); err != nil {
@@ -223,8 +235,9 @@ func (f Formalizer) Formalize(ctx context.Context, req Request, out string) (*Re
 	checkLog := filepath.Join(out, "check-runs.jsonl")
 
 	usage, runErr := f.Backend.Run(ctx, synth.Job{
-		Workspace: ws,
-		Prompt:    Prompt(req, f.CheckRuns),
+		Workspace:     ws,
+		ReadOnlyPaths: readOnlyPaths,
+		Prompt:        Prompt(req, f.CheckRuns),
 		GateServer: []string{f.Binary, "mcp", "-formalize", "-max-runs", fmt.Sprint(f.CheckRuns), "-log", checkLog, "-parent-plan", fmt.Sprint(req.ParentPlan),
 			"-draft-context-endpoint", reference.Endpoint, "-draft-context-token", reference.Token, "-draft-context-sha256", reference.SHA256, ws},
 		Tools:      []string{"check"},
@@ -235,7 +248,7 @@ func (f Formalizer) Formalize(ctx context.Context, req Request, out string) (*Re
 	// Drafting has ended. Final validation uses the original source authority
 	// through CheckWithContext, with no session memo or drafting artifacts.
 	release()
-	r := &Result{Usage: usage, CheckContext: &authority}
+	r := &Result{Usage: usage, CheckContext: &authority, Documents: documents}
 	r.CheckRuns, _ = readRuns(checkLog)
 
 	var p *Proposal
@@ -255,6 +268,7 @@ func (f Formalizer) Formalize(ctx context.Context, req Request, out string) (*Re
 		p.Baseline = detachedSnapshot(authority.Baseline)
 	}
 	if p != nil {
+		p.Documents = documents.ProposalRecord()
 		// The issue decides a draft's language and the code it checks as
 		// it is, never proposal.json, which the check read neither from
 		// (#910).
