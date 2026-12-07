@@ -106,24 +106,11 @@ func (s Synthesis) Build(ctx context.Context, dir, out string, amend bool) (*syn
 		return res, err
 	}
 	// A second agent reads the driver, with fresh context, and the factory
-	// posts what it says with the pull request (D-0082, D-0086). A review
-	// that fails to run takes nothing away from the build, except one whose
-	// provider never let it finish: then the build hasn't finished either,
-	// and publishes nothing, so a retry builds it again, review and all
-	// (#261).
-	review, err := synth.ReviewDriver(ctx, o.Backend, res.Dir, synth.ReviewTranscript(out))
-	switch {
-	case err == nil:
-		res.Review = review
-	case synth.ProviderUnavailable(err):
-		if review == nil {
-			review = &synth.Review{}
-		}
-		review.Text = "The review didn't finish: " + err.Error()
-		res.Review = review
-		return res, fmt.Errorf("the review's run failed: %w", err)
-	default:
-		res.Review = &synth.Review{Text: "The review didn't run: " + err.Error()}
-	}
+	// holds the pull request unless that review completes and approves
+	// (D-0082, #933). Even provider exhaustion here preserves the passing
+	// synthesis and the review's spend for a person, without another build.
+	// ReviewDriver keeps any failure in the review itself. The synthesis
+	// still succeeded, and publication holds on that saved review.
+	res.Review, _ = synth.ReviewDriver(ctx, o.Backend, res.Dir, synth.ReviewTranscript(out))
 	return res, nil
 }

@@ -49,10 +49,10 @@ func TestProviderFailureIsPostedAfterSavingTheBuild(t *testing.T) {
 	providerFailureHasNoPR(t, r, p)
 }
 
-func TestProviderExhaustionCannotPublishAPassingBuild(t *testing.T) {
+func TestProviderExhaustionSeparatesSynthesisAndReview(t *testing.T) {
 	// Use a real backend error, including its classification, without a live
-	// service. Both agent and review errors must survive saving and loading
-	// the build even when the leftover code passes the final gate.
+	// service. Synthesis failures publish nothing even when leftover code
+	// passes; a failure confined to the reviewer leaves a held draft (#933).
 	backend, calls := providerFactoryCLI(t, "review", true)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -66,15 +66,34 @@ func TestProviderExhaustionCannotPublishAPassingBuild(t *testing.T) {
 	for _, stage := range []string{"agent", "review"} {
 		t.Run(stage, func(t *testing.T) {
 			r := newRig(t)
+			if stage == "review" {
+				r.build.review = "The review didn't finish: " + runErr.Error()
+			}
 			r.f.Builder = providerFailedBuilder{fakeBuilder: r.build, err: fmt.Errorf("the %s's run failed: %w", stage, runErr)}
 			ratified(t, r)
 			p := r.expect(1, KindFailed, LabelHumanReview)
-			for _, want := range []string{"provider", "unavailable", providerFactoryLastError("review"), "/invariant retry", "build again"} {
+			for _, want := range []string{"provider", "unavailable", providerFactoryLastError("review"), "/invariant retry"} {
 				if !strings.Contains(p.Comment.Body, want) {
 					t.Errorf("the post lost %q:\n%s", want, p.Comment.Body)
 				}
 			}
-			providerFailureHasNoPR(t, r, p)
+			if stage == "agent" {
+				providerFailureHasNoPR(t, r, p)
+				if !strings.Contains(p.Comment.Body, "build again") {
+					t.Error("a synthesis provider failure needs another build")
+				}
+			} else {
+				pr := r.gh.prs[p.Marker.PR]
+				if pr == nil || !pr.Draft || pr.State != "open" {
+					t.Fatalf("an unfinished review must leave a draft: %+v", pr)
+				}
+				r.gh.ci(pr.Number, "success")
+				r.poll()
+				r.expect(1, KindFailed, LabelHumanReview)
+				if len(r.gh.merged) != 0 || len(r.build.built) != 1 {
+					t.Fatal("the review hold rebuilt or merged without a person")
+				}
+			}
 		})
 	}
 }

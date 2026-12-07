@@ -1029,11 +1029,12 @@ func TestCodeLines(t *testing.T) {
 func TestThePullRequestCarriesTheReview(t *testing.T) {
 	r := newRig(t)
 	r.build.review = "I found one problem. conformance.ts:12 skips Give when the client holds nothing."
+	r.build.reviewProblem = true
 	pr := ratified(t, r)
 	body := r.gh.prBody(pr.Marker.PR)
 	for _, want := range []string{
 		"### A second agent's review of the driver",
-		"This is its opinion, not evidence, and the receipt above doesn't count it",
+		"This is its opinion, not evidence, and the receipt doesn't count it",
 		"> I found one problem. conformance.ts:12 skips Give when the client holds nothing.",
 	} {
 		if !strings.Contains(body, want) {
@@ -1045,7 +1046,7 @@ func TestThePullRequestCarriesTheReview(t *testing.T) {
 	}
 	// A Go project's review read its explorer, and says so (D-0090).
 	res := &synth.Result{Final: &verify.Report{}, Review: &synth.Review{Text: "No problem.", Of: "explorer"}}
-	if body := pullRequestBody(Thread{Issue: github.Issue{Number: 7}}, Marker{Project: "pool"}, res, nil, nil); !strings.Contains(body, "### A second agent's review of the explorer") || !strings.Contains(body, "read the explorer, and changed nothing") {
+	if body := pullRequestBody(Thread{Issue: github.Issue{Number: 7}}, Marker{Project: "pool"}, res, nil, nil); !strings.Contains(body, "### A second agent's review of the explorer") || !strings.Contains(body, "read the explorer and change nothing") {
 		t.Errorf("the pull request's body:\n%s", body)
 	}
 }

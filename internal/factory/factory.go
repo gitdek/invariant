@@ -2559,6 +2559,13 @@ type builtResult struct {
 	Agent    string                `json:"agent,omitempty"`
 }
 
+// reviewHeld is separate from the gate's verdict. Older reviews without a
+// structured approval also wait for a person (#933).
+func reviewHeld(res *synth.Result) bool {
+	return res != nil && res.Review != nil && (!res.Review.Approved ||
+		res.Review.Usage.Outcome != "success" || strings.TrimSpace(res.Review.Text) == "")
+}
+
 // runBuild records the build's agent run, runs it, and commits the code it
 // wrote on top of the branch, without pushing it. Then the run's record
 // moves to its result: a commit on top of that code, holding what the run
@@ -2619,12 +2626,19 @@ func (f *Factory) runBuild(ctx context.Context, t Thread, ratified Post, step st
 	// they name the paths on this machine as localPaths does.
 	runErr = localError(runErr, f.Work)
 	if res != nil && res.Review != nil {
+		if runErr != nil {
+			res.Review.Approved = false
+			if !strings.Contains(res.Review.Text, runErr.Error()) {
+				res.Review.Text += "\n\nThe review didn't finish: " + runErr.Error()
+			}
+		}
 		res.Review.Text = localPaths(res.Review.Text, f.Work)
 	}
-	// A build whose agent's provider, or its review's, never let it finish
-	// stopped partway, whatever its leftover code would pass, so it gives
-	// no result and publishes nothing (#261). Its record says why.
-	if synth.ProviderUnavailable(runErr) {
+	// Synthesis provider failures publish nothing (#261). Once synthesis
+	// passed and reached its review, a reviewer provider failure instead
+	// saves the result for a held draft (#933).
+	reviewed := res != nil && res.Final != nil && res.Final.Passed && res.Review != nil
+	if synth.ProviderUnavailable(runErr) && !reviewed {
 		u := unavailable{Error: runErr.Error(), Agent: agent}
 		if res != nil {
 			u.Spend, u.GateRuns = res.Spend(), len(res.GateRuns)
@@ -2823,6 +2837,7 @@ func (f *Factory) publish(ctx context.Context, t Thread, ratified Post, result s
 	if res == nil || res.Final == nil {
 		return fmt.Errorf("the build's record at %s holds no result", result)
 	}
+	ready := res.Final.Passed && !reviewHeld(res)
 	var runErr error
 	if built.Error != "" {
 		runErr = errors.New(built.Error)
@@ -2861,7 +2876,7 @@ func (f *Factory) publish(ctx context.Context, t Thread, ratified Post, result s
 	}
 	at.scopeMany = len(sc.Problems) > 0 || sc.Project != m.Project
 	from, to := buildStep(ratified, stops, at)
-	if !res.Final.Passed {
+	if !ready {
 		to.kind, to.failure = protocol.KindFailed, FailGate
 	}
 	if err := f.allowed(ctx, n, "open a pull request", from, to); err != nil {
@@ -2875,18 +2890,18 @@ func (f *Factory) publish(ctx context.Context, t Thread, ratified Post, result s
 		return err
 	}
 	if !found {
-		if err := f.recovers(ctx, n, "open a pull request", f.canOpenPullRequest(building(RunDone, true, false), res.Final.Passed)); err != nil {
+		if err := f.recovers(ctx, n, "open a pull request", f.canOpenPullRequest(building(RunDone, true, false), ready)); err != nil {
 			return err
 		}
 		if pr, err = f.GitHub.CreatePullRequest(ctx, github.NewPullRequest{
-			Title: t.Issue.Title, Head: m.Branch, Base: f.Base, Draft: !res.Final.Passed,
+			Title: t.Issue.Title, Head: m.Branch, Base: f.Base, Draft: !ready,
 			Body: pullRequestBody(t, next, res, m.Proposal, sc.Trusted),
 		}); err != nil {
 			return f.effect(ctx, n, "create the pull request", err, nil)
 		}
 	}
 	var refusal error
-	if found && res.Final.Passed && pr.State == "open" {
+	if found && ready && pr.State == "open" {
 		if pr, refusal, err = f.markReady(ctx, n, ratified, pr); err != nil {
 			return err
 		}
@@ -2901,11 +2916,14 @@ func (f *Factory) publish(ctx context.Context, t Thread, ratified Post, result s
 	if refusal != nil {
 		return f.unready(ctx, t, ratified, stops, at, pr, refusal, next)
 	}
-	if !res.Final.Passed {
+	if !ready {
 		if err := f.GitHub.AddLabels(ctx, pr.Number, LabelHumanReview); err != nil {
 			return f.effect(ctx, n, "label the pull request for a person", err, nil)
 		}
 		next.Failure = FailGate
+		if res.Final.Passed && reviewHeld(res) {
+			return f.say(ctx, n, reviewHeldComment(pr, res, next), LabelHumanReview)
+		}
 		return f.say(ctx, n, buildFailedComment(&pr, res, runErr, next), LabelHumanReview)
 	}
 	next.Kind = KindPR
