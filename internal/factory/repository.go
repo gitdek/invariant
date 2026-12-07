@@ -21,6 +21,19 @@ type repositoryAuthority struct{ error }
 
 func (e repositoryAuthority) Unwrap() error { return e.error }
 
+// baseMoved marks the repositoryAuthority refusals that come from the base
+// moving after a plan captured its authority: the current base's contract
+// no longer matches the captured one, or its committed invariant/gate
+// workflows or their Invariant commit pin changed. A revision keeps the
+// captured authority, so it's refused the same way every time, while a
+// fresh draft captures the base again (#989, D-0548). The other refusals
+// aren't marked: a plan without valid captured authority, or a contract
+// missing or invalid, or a gate that isn't capable, on the current base,
+// refuses a fresh draft too.
+type baseMoved struct{ error }
+
+func (e baseMoved) Unwrap() error { return e.error }
+
 type committedGates map[string]string
 
 func (g committedGates) Workflows(context.Context, string) (map[string]string, error) {
@@ -117,14 +130,14 @@ func (f *Factory) planRepository(ctx context.Context, plan *plumbing.Plan) (*rep
 		return nil, err
 	}
 	if err := plan.ValidateRepository(ctx, current); err != nil {
-		return nil, repositoryAuthority{fmt.Errorf("%s on the current base changed or differs from the captured contract: %w", repository.Path, err)}
+		return nil, repositoryAuthority{baseMoved{fmt.Errorf("%s on the current base changed or differs from the captured contract: %w", repository.Path, err)}}
 	}
 	now, err := f.repositoryGates(ctx, current.Commit())
 	if err != nil {
 		return nil, err
 	}
 	if !maps.Equal(gates, now) {
-		return nil, repositoryAuthority{errors.New("the committed invariant/gate authority on the current base changed, including its workflow or Invariant commit pin")}
+		return nil, repositoryAuthority{baseMoved{errors.New("the committed invariant/gate authority on the current base changed, including its workflow or Invariant commit pin")}}
 	}
 	return captured, nil
 }

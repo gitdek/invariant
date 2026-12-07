@@ -1269,9 +1269,14 @@ func (f *Factory) formalize(ctx context.Context, t Thread, cause Command, answer
 	}
 	// base is the project's lock on the base branch, which a draft amends.
 	var base string
-	stuck := func(problem string) error {
+	// stuckWith posts what comment says about a draft that couldn't be
+	// made, keeping the draft before it.
+	stuckWith := func(comment func(Marker) string) error {
 		m := retainedDraft(t, Marker{Kind: KindStuck, ReplyTo: replyTo, Answers: answers, Proposal: previous})
-		return f.drafted(ctx, t, cause, base, m, stuckComment(problem, m), LabelHumanReview)
+		return f.drafted(ctx, t, cause, base, m, comment(m), LabelHumanReview)
+	}
+	stuck := func(problem string) error {
+		return stuckWith(func(m Marker) string { return stuckComment(problem, m) })
 	}
 	f.doing(n, "formalizing")
 	req := f.request(t, answers, previous)
@@ -1323,6 +1328,13 @@ func (f *Factory) formalize(ctx context.Context, t Thread, cause Command, answer
 		if err != nil {
 			var authority repositoryAuthority
 			if errors.As(err, &authority) {
+				// A revision keeps the authority its plan captured, so once
+				// the base has moved from it, every revision is refused. The
+				// post names the command that drafts afresh instead (#989).
+				var moved baseMoved
+				if errors.As(err, &moved) {
+					return stuckWith(func(m Marker) string { return movedComment(err.Error(), f.Base, m) })
+				}
 				return stuck(err.Error())
 			}
 			return err
