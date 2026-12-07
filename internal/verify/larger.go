@@ -149,7 +149,7 @@ func goLarger(dir string, sizes map[string]int) (rewritten map[string][]byte, re
 		return nil, noNextSize
 	}
 	const cant = "the explorer can't be made one size larger: "
-	files, err := readGoPackage(dir)
+	files, err := readGoFiles(dir, true)
 	if err != nil {
 		var e *goSourceError
 		if errors.As(err, &e) {

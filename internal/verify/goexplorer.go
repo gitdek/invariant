@@ -18,8 +18,9 @@ import (
 // Successors, as functions or as package-level function values, such as
 // var Init = func() State {...}. The gate's harness only calls them, so an
 // explorer explores wherever it's declared, and the driver's review and the
-// check one size larger find it the same way (#933, #960). A file the
-// sandbox's build leaves out declares nothing.
+// check one size larger find it the same way (#933, #960), in different
+// files: the review in every non-test file, whatever its build constraints,
+// and the check in the files the sandbox's build takes.
 type GoExplorer struct {
 	// Files are the package's files that declare Init, Try or Successors,
 	// by name, in name order.
@@ -31,10 +32,13 @@ type GoExplorer struct {
 // or Successors.
 func (e GoExplorer) Whole() bool { return e.Init && (e.Try || e.Successors) }
 
-// FindGoExplorer finds the explorer of the Go package in dir. A file it
-// can't read or parse is an error, never an explorer that isn't there.
+// FindGoExplorer finds the explorer of the Go package in dir, as the
+// driver's review reads it: in every non-test file, whatever its build
+// constraints, since a gate on another machine may build a file this one
+// leaves out, such as one for another architecture (#960). A file it can't
+// read or parse is an error, never an explorer that isn't there.
 func FindGoExplorer(dir string) (GoExplorer, error) {
-	files, err := readGoPackage(dir)
+	files, err := readGoFiles(dir, false)
 	if err != nil {
 		return GoExplorer{}, err
 	}
@@ -74,13 +78,14 @@ var sandboxBuild = func() build.Context {
 	return c
 }()
 
-// readGoPackage reads and parses the non-test Go files in dir that the
-// sandbox's build takes, in name order. Each must be a regular file. What
-// the build leaves out isn't the package's: a file its name or its build
-// constraints exclude, such as a //go:build ignore generator, one that needs
-// cgo, and one that declares another package than the first file the build
-// takes (#960).
-func readGoPackage(dir string) ([]goSource, error) {
+// readGoFiles reads and parses the non-test Go files in dir, in name order.
+// Each must be a regular file. With built, it reads only the ones the
+// sandbox's build takes on this machine, which are what the check one size
+// larger explores. It leaves out a file its name or its build constraints
+// exclude, such as a //go:build ignore generator or a file for another
+// architecture, one that needs cgo, and one that declares another package
+// than the first file the build takes (#960).
+func readGoFiles(dir string, built bool) ([]goSource, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, &goSourceError{"the code package can't be read", withoutPath(err)}
@@ -94,12 +99,14 @@ func readGoPackage(dir string) ([]goSource, error) {
 		if !entry.Type().IsRegular() {
 			return nil, &goSourceError{name + " isn't a regular file", nil}
 		}
-		match, err := sandboxBuild.MatchFile(dir, name)
-		if err != nil {
-			return nil, &goSourceError{name + " doesn't parse", withoutPath(err)}
-		}
-		if !match {
-			continue
+		if built {
+			match, err := sandboxBuild.MatchFile(dir, name)
+			if err != nil {
+				return nil, &goSourceError{name + " doesn't parse", withoutPath(err)}
+			}
+			if !match {
+				continue
+			}
 		}
 		src, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil {
@@ -110,7 +117,7 @@ func readGoPackage(dir string) ([]goSource, error) {
 		if err != nil {
 			return nil, &goSourceError{name + " doesn't parse", err}
 		}
-		if importsC(file) || len(files) > 0 && file.Name.Name != files[0].file.Name.Name {
+		if built && (importsC(file) || len(files) > 0 && file.Name.Name != files[0].file.Name.Name) {
 			continue
 		}
 		files = append(files, goSource{name: name, src: src, fset: fset, file: file})

@@ -143,8 +143,10 @@ func ReviewDriver(ctx context.Context, backend Backend, dir string, transcript s
 }
 
 // reviewFiles discovers declarations across the Go package, regardless of
-// filename, as the gate's check one size larger does (verify.FindGoExplorer).
-// Not being able to read or discover them is not an exemption. The gate's
+// filename or build constraints (verify.FindGoExplorer): a gate on another
+// machine may build a file this one leaves out, such as one for another
+// architecture, and the review must name it (#960). Not being able to read
+// or discover them is not an exemption. The gate's
 // harness only calls Init and Try or Successors, so a package-level function
 // value, such as var Init = func() State {...}, declares an explorer as
 // surely as a function does.
