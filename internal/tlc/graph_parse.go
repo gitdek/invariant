@@ -391,7 +391,11 @@ func graphCompletion(out string, g *Graph) (Result, error) {
 			return bad()
 		}
 		code, err := strconv.Atoi(head[1])
-		if err != nil || head[2] != "0" || stage == 6 {
+		// TLC's one admitted warning: the UNCHANGED conjunct it names is
+		// false, as TLA+ says, so its branch adds no step, and the counts
+		// below still reconcile every step TLC generated with the dump.
+		warning := code == codeUnchangedChanged && head[2] == "3"
+		if err != nil || head[2] != "0" && !warning || stage == 6 {
 			return bad()
 		}
 		remaining = remaining[len(head[0]):]
@@ -458,6 +462,13 @@ func graphCompletion(out string, g *Graph) (Result, error) {
 				return bad()
 			}
 			stage = 6
+		case codeUnchangedChanged:
+			// TLC prints it only while it evaluates the specification: while
+			// it computes initial states (an ENABLED in a state predicate)
+			// or explores steps, never before its version or after success.
+			if !warning || stage != 1 && stage != 2 {
+				return bad()
+			}
 		default:
 			if !informational[code] || code == codeTraceState || code == codeBehavior || code == codeCounterexample {
 				return bad()
