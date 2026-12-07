@@ -41,7 +41,7 @@ func (r replayReviewer913) Run(_ context.Context, job Job) (Usage, error) {
 			r.t.Errorf("review omitted %q", want)
 		}
 	}
-	return Usage{Outcome: "success", Summary: "Read the real bindings."}, nil
+	return Usage{Outcome: "success", Summary: `{"approved":true,"text":"Read the real bindings."}`}, nil
 }
 
 func TestReviewStagesCommandReplayAndSelectedCode913(t *testing.T) {

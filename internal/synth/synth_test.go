@@ -564,6 +564,9 @@ func (r reviewer) Run(_ context.Context, job Job) (Usage, error) {
 		_, err := os.Stat(filepath.Join(job.Workspace, "invariant-explore.ts"))
 		*r.harness = err == nil
 	}
+	if r.answer == "" {
+		r.answer = `{"approved":true,"text":"I read every step."}`
+	}
 	return Usage{Backend: "reviewer", CostUSD: 0.12, Outcome: "success", Summary: r.answer}, nil
 }
 
@@ -571,11 +574,11 @@ func TestReviewDriver(t *testing.T) {
 	var job Job
 	dir := "../../examples/04-api-rate-limiter"
 	var harness bool
-	r, err := ReviewDriver(context.Background(), reviewer{job: &job, harness: &harness, answer: "  I found no problem. I checked every step.  "}, dir, filepath.Join(t.TempDir(), "review.jsonl"))
+	r, err := ReviewDriver(context.Background(), reviewer{job: &job, harness: &harness, answer: `{"approved":true,"text":"I found no problem. I checked every step."}`}, dir, filepath.Join(t.TempDir(), "review.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.Text != "I found no problem. I checked every step." || r.Usage.CostUSD != 0.12 {
+	if !r.Approved || r.Text != "I found no problem. I checked every step." || r.Usage.CostUSD != 0.12 {
 		t.Errorf("review %+v", r)
 	}
 	if !job.ReadOnly || job.Workspace == dir || !strings.Contains(job.Workspace, "invariant-review-") {
@@ -609,10 +612,10 @@ func TestReviewDriver(t *testing.T) {
 		t.Fatal(err)
 	}
 	explorer := filepath.Join(dir, "twophase", "explore.go")
-	if err := os.WriteFile(explorer, []byte("package twophase\n\nfunc Successors(s State) []State { return nil }\n"), 0o644); err != nil {
+	if err := os.WriteFile(explorer, []byte("package twophase\n\nfunc Init() State { return State{} }\nfunc Successors(s State) []State { return nil }\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if r, err := ReviewDriver(context.Background(), reviewer{job: &job, answer: "No problem."}, dir, filepath.Join(t.TempDir(), "r.jsonl")); err != nil || r == nil || r.Of != "explorer" {
+	if r, err := ReviewDriver(context.Background(), reviewer{job: &job}, dir, filepath.Join(t.TempDir(), "r.jsonl")); err != nil || r == nil || r.Of != "explorer" {
 		t.Fatalf("review %+v, %v; a Go explorer is reviewed", r, err)
 	}
 	for _, want := range []string{"reviewing an explorer that another agent wrote a moment ago. It drives a Go project's code", "An explorer is evidence", "the explorer is `twophase/explore.go`",
@@ -622,7 +625,7 @@ func TestReviewDriver(t *testing.T) {
 		}
 	}
 	// One with Try is explored by the gate, which checks its attempts.
-	if err := os.WriteFile(explorer, []byte("package twophase\n\nfunc Try(s State, tried func(string, []any, State)) {}\n"), 0o644); err != nil {
+	if err := os.WriteFile(explorer, []byte("package twophase\n\nfunc Init() State { return State{} }\nfunc Try(s State, tried func(string, []any, State)) {}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ReviewDriver(context.Background(), reviewer{job: &job}, dir, filepath.Join(t.TempDir(), "r.jsonl")); err != nil {

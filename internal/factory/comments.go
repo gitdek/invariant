@@ -571,6 +571,15 @@ func buildFailedComment(pr *github.PullRequest, res *synth.Result, runErr error,
 	return post("needs a person", b.String(), m, end)
 }
 
+func reviewHeldComment(pr github.PullRequest, res *synth.Result, m Marker) string {
+	_, trusted, unsure := trustedOf(m)
+	body := fmt.Sprintf("The gate passed, but the driver or explorer review reported a problem or couldn't finish. I've left #%d as a draft for a person.\n\n", pr.Number) +
+		quote(clip(reviewText(res.Review), reviewLimit), 400)
+	return post("needs a person", body, m,
+		fmt.Sprintf("\n\nA person needs to look at this and can merge it. Comment `/invariant retry` to have me watch #%d again without rebuilding. %s Close the pull request before `/invariant revise` drafts new statements for ratification.",
+			pr.Number, watchedAgain(pr, trusted, unsure)))
+}
+
 // providerFailedComment says a build stopped because its agent's provider,
 // or its review's, stayed unavailable while it tried again (#261), quoting
 // the last error. The build published nothing, so a retry builds the
@@ -795,6 +804,11 @@ func pullRequestBody(t Thread, m Marker, res *synth.Result, proposal *formalize.
 	var b strings.Builder
 	fmt.Fprintf(&b, "Closes #%d.\n\n", t.Issue.Number)
 	fmt.Fprintf(&b, "◉ Written by Invariant for #%d, against the statements ratified there.\n\n", t.Issue.Number)
+	if reviewHeld(res) {
+		b.WriteString("This build stays a draft for a person because its review reported a problem or could not finish.\n")
+		b.WriteString(driverReviewBody(res.Review))
+		b.WriteString("\n")
+	}
 	fmt.Fprintf(&b, "- **Project:** `%s`\n- **Ratified proposal:** `%s`\n", m.Project, short(m.Hash))
 	if len(trusted) > 0 {
 		fmt.Fprintf(&b, "- **Trusted base:** it changes %s, so a person merges it\n", codeList(trusted))
@@ -825,17 +839,27 @@ func pullRequestBody(t Thread, m Marker, res *synth.Result, proposal *formalize.
 	if res != nil && res.Final != nil {
 		b.WriteString("\n" + receipt.Markdown(res.Final))
 	}
-	if res != nil && res.Review != nil && res.Review.Text != "" {
-		of := res.Review.Of
-		if of == "" {
-			of = "driver"
-		}
-		fmt.Fprintf(&b, "\n### A second agent's review of the %s\n\n", of)
-		fmt.Fprintf(&b, "An agent with fresh context read the %s, and changed nothing. This is its opinion, not evidence, and the receipt above doesn't count it (D-0082).\n\n", of)
-		b.WriteString(quote(clip(res.Review.Text, reviewLimit), 400))
-		b.WriteString("\n")
+	if res != nil && res.Review != nil && !reviewHeld(res) {
+		b.WriteString(driverReviewBody(res.Review))
 	}
 	return b.String()
+}
+
+func reviewText(review *synth.Review) string {
+	if strings.TrimSpace(review.Text) == "" {
+		return "The review didn't return a complete structured result."
+	}
+	return review.Text
+}
+
+func driverReviewBody(review *synth.Review) string {
+	of := review.Of
+	if of == "" {
+		of = "driver"
+	}
+	return fmt.Sprintf("\n### A second agent's review of the %s\n\n", of) +
+		fmt.Sprintf("An agent with fresh context was asked to read the %s and change nothing. This is its opinion, not evidence, and the receipt doesn't count it (D-0082, #933).\n\n", of) +
+		quote(clip(reviewText(review), reviewLimit), 400) + "\n"
 }
 
 // agentsLine names a pull request's coding agents (D-0087, D-0108): the one
