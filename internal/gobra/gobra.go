@@ -32,8 +32,9 @@ type Result struct {
 	// bounds of every index, whether or not they carry a contract.
 	Functions []string
 	Contracts []string
-	// Unverified lists functions in files without the // +gobra header. Gobra
-	// never sees them; the receipt says so.
+	// Unverified lists functions Gobra never sees: those in files without the
+	// // +gobra header, or every one when Run refused the package before
+	// Gobra ran. The receipt says so.
 	Unverified []string
 	Overflow   bool     // integer overflow was checked too
 	Members    []Member // diagnostic progress, not proof evidence
@@ -55,6 +56,9 @@ func Parse(out string, exitCode int) Result {
 	if s != nil {
 		found, _ = strconv.Atoi(s[1])
 	}
+	// A run without Gobra's summary fails, even at exit 0: a run whose
+	// verification was skipped, as --noVerify skips it, says so and exits 0
+	// with no summary (#974).
 	r.Passed = exitCode == 0 && found == 0
 	if !r.Passed && len(r.Errors) == 0 {
 		r.Errors = []string{"Gobra did not report a result:\n" + lastLines(withoutFrames(out), 15)}
@@ -96,10 +100,23 @@ var PackageTimeout = 19*time.Minute + 30*time.Second
 // Run verifies the package in dir with the Gobra image, which is pinned by
 // digest and published for linux/amd64 only. It runs with no network, and
 // for Timeout at most.
+//
+// Run is the only place Invariant starts Gobra, so it reads every file it
+// would give Gobra first, and refuses the package if one passes Gobra
+// options (optionsMark). Then Gobra never runs: no container starts, the
+// result fails with an error for each line that holds the mark, and every
+// function is one Gobra never saw.
 func Run(ctx context.Context, image, dir string, overflow bool) (Result, error) {
-	files, _, err := sources(dir)
+	files, skipped, err := sources(dir)
 	if err != nil {
 		return Result{}, err
+	}
+	refused, err := optionRefusals(dir, files)
+	if err != nil {
+		return Result{}, err
+	}
+	if len(refused) > 0 {
+		return unseen(dir, append(append([]string(nil), files...), skipped...), refused), nil
 	}
 	report, err := os.MkdirTemp("", "invariant-gobra-")
 	if err != nil {
@@ -219,6 +236,58 @@ func HasHeader(src string) bool {
 		}
 	}
 	return false
+}
+
+// optionsMark opens a list of Gobra's options written in a file. The pinned
+// Gobra adds the options of every ##(…) on a line of a file it's given to
+// its own command line, wherever the mark is: in code, an ordinary comment,
+// or a string, raw or not. Some options switch its checks off. With
+// ##(--disablePureFunctsTerminationRequirement) in a comment, a pure
+// function that never ends can ensure false, a function that calls it
+// proves assert false, and Gobra, run as Run runs it, finds 0 errors. So
+// Run refuses the mark anywhere in a file it gives Gobra (#974). With a
+// space, as ## (, it's no mark, and Gobra reads no options from it.
+const optionsMark = "##("
+
+// optionRefusals reads each of files, the ones Run gives Gobra, and refuses
+// every line that holds optionsMark.
+func optionRefusals(dir string, files []string) ([]string, error) {
+	var refused []string
+	for _, f := range files {
+		b, err := os.ReadFile(filepath.Join(dir, f))
+		if err != nil {
+			return nil, err
+		}
+		refused = append(refused, inFileOptions(f, b)...)
+	}
+	return refused, nil
+}
+
+// inFileOptions refuses each line of src, the bytes of the file called name,
+// that holds optionsMark, as name:line. It reads the bytes, not Go's tokens,
+// so it finds the mark in code, a comment or a string alike.
+func inFileOptions(name string, src []byte) []string {
+	var refused []string
+	for i, line := range bytes.Split(src, []byte("\n")) {
+		if bytes.Contains(line, []byte(optionsMark)) {
+			refused = append(refused, fmt.Sprintf("%s:%d: refused before Gobra runs: ##( passes options to Gobra, which can switch its checks off, so the gate refuses it anywhere in a file Gobra reads", name, i+1))
+		}
+	}
+	return refused
+}
+
+// unseen is the result of a package Run refused: it fails with the
+// refusals, and names every function in files as one Gobra never saw. A
+// file Go can't parse names none, and the package's build fails on it.
+func unseen(dir string, files, refused []string) Result {
+	sort.Strings(files)
+	r := Result{Errors: refused}
+	for _, f := range files {
+		if all, _, err := functions(dir, []string{f}); err == nil {
+			r.Unverified = append(r.Unverified, all...)
+		}
+	}
+	return r
 }
 
 // functions names every function declared in files, and those whose doc
