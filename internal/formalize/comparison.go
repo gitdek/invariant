@@ -160,7 +160,7 @@ func (p *Proposal) computeComparison(ctx context.Context, ws string, tc toolchai
 	if err := memo.check(ctx, s, tc); err != nil {
 		var refusal *baselineReaderRefusal
 		if errors.As(err, &refusal) {
-			err = fmt.Errorf("%w; %s", err, authority.baselineViewRepair())
+			err = fmt.Errorf("%w; %s", err, refusal.guidance(authority))
 		}
 		return fmt.Errorf("comparison baseline %s: %w", s.Name, err)
 	}
@@ -187,6 +187,26 @@ type baselineReaderRefusal struct{ diagnostic verify.ReaderDiagnostic }
 
 func (e *baselineReaderRefusal) Error() string {
 	return e.diagnostic.Code + ": " + e.diagnostic.Message
+}
+
+// viewRefusals are the reader refusals a baseline's view causes: a missing or
+// invalid view, a rule that can't be evaluated, a state or step no rule maps,
+// and hiding that disconnects or splits the chart. Only these get the view's
+// repair (D-0384).
+var viewRefusals = map[string]bool{
+	"missing_view": true, "invalid_view": true, "evaluation": true, "unmapped_state": true,
+	"unmapped_step": true, "unreachable_chart": true, "partial_arrow": true, "empty_outgoing": true,
+}
+
+// guidance says how to go on after a baseline reader refusal. Any other
+// refusal, such as a refused TLC graph or a failed invariant replay, keeps its
+// cause and asks for a person: a revision checks the same captured baseline
+// again (D-0362), so revising the draft can't change the outcome (#982).
+func (e *baselineReaderRefusal) guidance(c CheckContext) string {
+	if viewRefusals[e.diagnostic.Code] {
+		return c.baselineViewRepair()
+	}
+	return "a person has to look, because revising the draft retries the same captured baseline"
 }
 
 // Recompute from caller-owned sources, including the original lock. Staged

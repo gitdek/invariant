@@ -22,6 +22,7 @@ func Prompt(req Request, checks int) string {
 		} else {
 			previous += "The captured view is fixed. If its reader checks refuse, " + authority.baselineViewRepair() + ". "
 		}
+		previous += "A baseline refusal its view doesn't cause, such as a refused TLC graph, keeps its cause and says that a person has to look: revising the draft retries the same captured baseline. "
 		previous += "Each checker session reuses only successful complete baseline checks for identical sources and tools. Every candidate is checked again and each comparison is rebuilt; independent final validation freshly checks the baseline from caller-owned sources. Do not write comparison.json or reader.json. Equal charts do not establish behavioral equivalence; view changes and different checking scopes are qualified explicitly. Preserve faithful bounds even above the 500-state chart capacity.\n"
 	}
 	language := req.Language
