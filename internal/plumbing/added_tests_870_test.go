@@ -123,6 +123,27 @@ func TestConfiguredGoJudgesWithoutAddedTestFiles870(t *testing.T) {
 		write468(t, f.candidate, "api/other/zz_regression_test.go", "package other\n\nimport \"os\"\n\nvar _ = func() bool { os.Exit(0); return true }()\n")
 		failedTest(t, f, "double is wrong")
 	})
+	// A package whose Go files build constraints exclude, as a darwin-only
+	// package's are on a Linux check, is one the declared go test ./...
+	// skips without a word. The run without the added files skips it too,
+	// where go test given its directory would refuse it, having no Go files
+	// to build.
+	t.Run("an added file in a package build constraints exclude", func(t *testing.T) {
+		excluded := map[string]string{}
+		for name, body := range existing {
+			excluded[name] = "//go:build never870\n\n" + body
+		}
+		f := other(t, excluded, nil)
+		write468(t, f.candidate, "api/other/zz_regression_test.go", "//go:build never870\n\npackage other\n\nimport \"testing\"\n\nfunc TestRegression870(t *testing.T) {}\n")
+		r, _, err := f.run(t.Context(), false)
+		if err != nil {
+			t.Fatalf("the check didn't finish: %v\n%s", err, r.Summary())
+		}
+		if !r.Passed() {
+			t.Fatalf("a correct build that added a test file to a package build constraints exclude failed the check:\n%s\n%s", r.Summary(), r.Output)
+		}
+		repositoryResult582(t, r, f.plan.Tests[0], "passed", "real completion 582")
+	})
 
 	// The build's own regression tests still run, in the part's declared
 	// test command, and the pinned test still passes beside them.
@@ -186,7 +207,8 @@ func TestGoExistingTestFlags870(t *testing.T) {
 // With INVARIANT_CONFIGURED_GO_REAL=1 and the pinned Go image's platform in
 // INVARIANT_GO_ACCEPTANCE_PLATFORM, the audit's two cases run through the
 // production Docker transport as well, from the already-local pinned image,
-// as TestConfiguredGoOfflinePinnedImage610's opt-in does. Nothing is pulled.
+// as TestConfiguredGoOfflinePinnedImage610's opt-in does, and so does a
+// darwin-only package on the image's Linux. Nothing is pulled.
 func TestConfiguredGoJudgesWithoutAddedTestFilesDocker870(t *testing.T) {
 	if os.Getenv("INVARIANT_CONFIGURED_GO_REAL") != "1" {
 		t.Log("set INVARIANT_CONFIGURED_GO_REAL=1 and INVARIANT_GO_ACCEPTANCE_PLATFORM to run the audit's cases through Docker")
@@ -208,23 +230,31 @@ func TestConfiguredGoJudgesWithoutAddedTestFilesDocker870(t *testing.T) {
 		"api/other/code.go":        "package other\n\nfunc Double(n int) int { return n * 2 }\n",
 		"api/other/double_test.go": "package other\n\nimport \"testing\"\n\nfunc TestDouble(t *testing.T) {\n\tif Double(2) != 4 {\n\t\tt.Fatal(\"double is wrong\")\n\t}\n}\n",
 	}
+	darwin := map[string]string{}
+	for name, body := range existing {
+		darwin[name] = "//go:build darwin\n\n" + body
+	}
+	other := func(t *testing.T, f *repositoryFixture582) {
+		p := n503Clone(t, f.plan)
+		p.Files = append(p.Files, "api/other/code.go")
+		f.plan = n503Read(t, p, f.sandbox.Repository.Snapshot)
+		write468(t, f.candidate, "api/nested/value.go", "package fixture\nconst Value=7\n")
+	}
+	// A case with no failed passes the check.
 	for _, c := range []struct {
-		name     string
-		commands bool
-		build    func(*testing.T, *repositoryFixture582)
-		failed   func(*testing.T, Result, *repositoryFixture582)
+		name   string
+		files  map[string]string
+		build  func(*testing.T, *repositoryFixture582)
+		failed func(*testing.T, Result, *repositoryFixture582)
 	}{
-		{"an added file's initializer passes the pinned test", false, func(t *testing.T, f *repositoryFixture582) {
+		{"an added file's initializer passes the pinned test", nil, func(t *testing.T, f *repositoryFixture582) {
 			write468(t, f.candidate, "api/nested/value.go", "package fixture\n\nvar Value = 0\n")
 			write468(t, f.candidate, "api/nested/zz_regression_test.go", "package fixture\n\nvar _ = func() bool { Value = 7; return true }()\n")
 		}, func(t *testing.T, r Result, f *repositoryFixture582) {
 			repositoryResult582(t, r, f.plan.Tests[0], "failed", "needs seven")
 		}},
-		{"an added file switches an existing test off", true, func(t *testing.T, f *repositoryFixture582) {
-			p := n503Clone(t, f.plan)
-			p.Files = append(p.Files, "api/other/code.go")
-			f.plan = n503Read(t, p, f.sandbox.Repository.Snapshot)
-			write468(t, f.candidate, "api/nested/value.go", "package fixture\nconst Value=7\n")
+		{"an added file switches an existing test off", existing, func(t *testing.T, f *repositoryFixture582) {
+			other(t, f)
 			write468(t, f.candidate, "api/other/code.go", "package other\n\nfunc Double(n int) int { return n * 3 }\n")
 			write468(t, f.candidate, "api/other/zz_regression_test.go", "package other\n\nimport \"os\"\n\nvar _ = func() bool { os.Exit(0); return true }()\n")
 		}, func(t *testing.T, r Result, f *repositoryFixture582) {
@@ -232,13 +262,13 @@ func TestConfiguredGoJudgesWithoutAddedTestFilesDocker870(t *testing.T) {
 				t.Fatalf("the switched-off test didn't fail the part's tests:\n%s\n%s", r.Summary(), r.Output)
 			}
 		}},
+		{"an added file in a darwin-only package", darwin, func(t *testing.T, f *repositoryFixture582) {
+			other(t, f)
+			write468(t, f.candidate, "api/other/zz_regression_test.go", "//go:build darwin\n\npackage other\n\nimport \"testing\"\n\nfunc TestRegression870(t *testing.T) {}\n")
+		}, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			var files map[string]string
-			if c.commands {
-				files = existing
-			}
-			f := newRepositoryFixture582(t, t.TempDir(), []repositoryCase582{repositoryControl582()}, c.commands, files, func(config *repository.Config) {
+			f := newRepositoryFixture582(t, t.TempDir(), []repositoryCase582{repositoryControl582()}, c.files != nil, c.files, func(config *repository.Config) {
 				config.Parts[0].Image = toolchain.GoImage
 				config.Parts[0].Commands["install"] = repository.Command{NotApplicable: "Dependency-free offline acceptance fixture."}
 			})
@@ -260,6 +290,12 @@ func TestConfiguredGoJudgesWithoutAddedTestFilesDocker870(t *testing.T) {
 			}()
 			c.build(t, f)
 			r, err := f.sandbox.Run(ctx, f.candidate, f.plan)
+			if c.failed == nil {
+				if err != nil || !r.Passed() {
+					t.Fatalf("want the check to pass: %v\n%s\n%s", err, r.Summary(), r.Output)
+				}
+				return
+			}
 			if err != nil || r.Passed() {
 				t.Fatalf("want the check to finish and fail: %v\n%s", err, r.Summary())
 			}

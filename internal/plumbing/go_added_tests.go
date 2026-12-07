@@ -87,6 +87,10 @@ func goExistingTestDirs(src string, part repository.Part, added []string) ([]str
 	return dirs, nil
 }
 
+// goTestablePackage marks a package go list names for the run without the
+// added files.
+const goTestablePackage = "invariant-testable "
+
 // goExistingTestFlags is the build policy the part's own tests run with:
 // its declared test command's, when that runs go test directly, since the
 // tests an added file could switch off are the ones it runs, and otherwise
@@ -139,14 +143,41 @@ func runGoExistingTests(ctx context.Context, environment RepositoryCheckEnvironm
 	if err != nil {
 		return nil, err
 	}
-	argv := append([]string{"go", "test", "-count=1", "-vet=off", "-timeout=0", "-overlay=" + overlay}, goExistingTestFlags(part)...)
+	flags := goExistingTestFlags(part)
+	// The declared go test ./... skips a package whose Go files build
+	// constraints exclude, as a darwin-only package's are on a Linux check,
+	// while go test refuses one it's given by name. So go list, under the
+	// same overlay and flags, names the packages that still have Go files to
+	// build, and only those are tested. Each is marked on its own line, since
+	// the environment returns what go list says on stderr with its output.
+	list := append([]string{"go", "list", "-e", "-overlay=" + overlay}, flags...)
+	list = append(list, "-f", "{{if or .GoFiles .CgoFiles .TestGoFiles .XTestGoFiles}}"+goTestablePackage+"{{.ImportPath}}{{end}}")
 	for _, dir := range dirs {
 		if dir == "." {
-			argv = append(argv, ".")
+			list = append(list, ".")
 		} else {
-			argv = append(argv, "./"+dir)
+			list = append(list, "./"+dir)
 		}
 	}
+	listed, err := transport.Run(ctx, list)
+	if err := errors.Join(err, ctx.Err()); err != nil {
+		if ctx.Err() == nil && repositoryCommandFailed(err) {
+			err = fmt.Errorf("go can't list %s without the Go test files the build added (%s): %w",
+				strings.Join(packages, ", "), strings.Join(names, ", "), err)
+		}
+		return listed, err
+	}
+	var testable []string
+	for _, line := range strings.Split(string(listed), "\n") {
+		if name, ok := strings.CutPrefix(strings.TrimSpace(line), goTestablePackage); ok && name != "" {
+			testable = append(testable, name)
+		}
+	}
+	if len(testable) == 0 {
+		return nil, nil
+	}
+	argv := append([]string{"go", "test", "-count=1", "-vet=off", "-timeout=0", "-overlay=" + overlay}, flags...)
+	argv = append(argv, testable...)
 	out, err := transport.Run(ctx, argv)
 	if err := errors.Join(err, ctx.Err()); err != nil {
 		if ctx.Err() == nil && repositoryCommandFailed(err) {
