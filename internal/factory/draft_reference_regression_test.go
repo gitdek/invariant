@@ -37,7 +37,7 @@ func TestDraftReferenceConflictingEnvelopeFields(t *testing.T) {
 	}
 	// Inline readers need neither a repository nor saved-run callbacks.
 	f := Factory{Self: "factory"}
-	if _, ok, err := f.draftPost(t.Context(), 790, github.Comment{User: github.User{Login: "factory"}, Body: (Marker{Kind: KindNote}).encode()}); err != nil || !ok {
+	if posts, err := f.draftPosts(t.Context(), 790, []github.Comment{{User: github.User{Login: "factory"}, Body: (Marker{Kind: KindNote}).encode()}}); err != nil || len(posts) != 1 {
 		t.Fatalf("inline marker acquired a storage dependency: %v", err)
 	}
 }

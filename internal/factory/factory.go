@@ -113,6 +113,10 @@ type Repo interface {
 	PushLease(ctx context.Context, old string, rec LeaseRecord) (string, error)
 	// Runs and merges are recorded before they happen (D-0069).
 	Run(ctx context.Context, issue int, step string) (RunState, string, error)
+	// Runs reads the records of several of an issue's steps, as Run reads
+	// one, with one lookup for all of them (#892). Every step asked about
+	// is in the map, with RunNone when it has no record.
+	Runs(ctx context.Context, issue int, steps []string) (map[string]RunRecord, error)
 	Record(ctx context.Context, issue int, step, what string) error
 	Recorded(ctx context.Context, issue int, step string) (string, error)
 	Finish(ctx context.Context, issue int, step, result string) error
@@ -207,6 +211,9 @@ type Factory struct {
 	running    running
 	admission  admission
 	lease      lease
+	// checked is the saved records whose checks passed, which a record is
+	// read against instead of being checked again (#892).
+	checked checkedDrafts
 }
 
 // Labels show where each issue is. The factory keeps exactly one status
@@ -795,14 +802,8 @@ func (f *Factory) read(ctx context.Context, issue github.Issue) (Thread, error) 
 	if err != nil {
 		return t, err
 	}
-	for _, c := range comments {
-		p, ok, err := f.draftPost(ctx, issue.Number, c)
-		if err != nil {
-			return t, err
-		}
-		if ok {
-			t.Posts = append(t.Posts, p)
-		}
+	if t.Posts, err = f.draftPosts(ctx, issue.Number, comments); err != nil {
+		return t, err
 	}
 	// A writer's issue that opens with /invariant plan is a PRD, as one a
 	// writer commented it on is (#201). Its command stays in the thread,
