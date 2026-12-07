@@ -1,285 +1,111 @@
 ---- MODULE IssueProtocol ----
+
+\* Sizing for owner review before statement ratification (#975).
+\* Distinct TLC states, before -> complete amendment:
+\*   Ratified bounds: 132,486 -> 101,172 (0.764x).
+\*   One size larger: 940,960 -> 1,922,112 (2.043x).
+\* Both counts are below the issue's limits: 132,486 at ratified bounds
+\* and 2,352,400 one size larger. BEFORE counts are the issue's measured
+\* grouped baseline; fresh complete TLC checks reproduce both AFTER counts.
+\* Larger bounds add h3, p3 and f3 to Heads, Proposals and Questions;
+\* all other bounds stay fixed, including the single ModeledProposal = p2.
+\* ModeledProposals == {ModeledProposal}; P1 stays on the ordinary plan path,
+\* preserving the watcher's current proposal renaming and plan Rebuild API.
+\* The Go core and explorer must likewise treat P2 as the modeled proposal.
+\* D-0465/D-0293's follow-up removal is complete in this model. No ordinary
+\* trusted-base dimension is added: D-0109/D-0248's human-merge file hold is
+\* enforced by the watcher and mapped to NoticeUnmergeable, not target trust.
+\* The revision pins plan-only Rebuild and retry/close ordering, with 26
+\* witnesses and 21 hypothetical bugs; RetryFollowsClose is a safety property
+\* and assumes no fairness or promise of a future human command.
+\* Both candidate sizes passed invariants, deadlock, witness, property and
+\* known-bug checks. Each TLC resource history reports one attempt per check,
+\* memory 2048 MiB and heap 1536 MiB, with no OOM retry; no code replay ran.
+\* The owner's graph estimate is near 1.0 million explorer steps recorded;
+\* it is an estimate, not a measured Go conformance receipt.
+\* Reader replay exceeds 100,000 states: no chart, full view mapping/hiding check
+\* or behavioral-equivalence conclusion is supplied by the size comparison.
+\* The required complete Go/Gobra/conformance gate is a build-stage obligation
+\* after statement ratification, with all checks in the 40-minute project job.
+\* Compare measured CI time against 13.1--22.8 minutes (54 runs on 13--19
+\* November 2026, median 17.1) and receipt steps against 1,503,852;
+\* retain the receipt and TLC resource history,
+\* including evidence that no conformance window exhausted memory and split.
+\* These formalization checks do not run Go/Gobra/conformance or measure that
+\* CI job or its receipt steps; those requirements remain unverified here.
+\* Build the Go core, contracts, grouped explorer and project README together.
+\* The explorer reports distinct outcomes for each Next group, including
+\* successful self-loops, and refusal only when the whole group refuses.
+\* Delete follow-up-only code and tests inside factory/protocol only; retain
+\* ordinary watcher signatures and keep new-path integration for parent #945.
+\* README's complete statement table and ratification account must match the
+\* amended lock. Do not update ratified.lock before owner statement ratification.
+\* At merge, use the decisions CLI and keep SPEC.md, README.md and
+\* docs/factory.md accurate under AGENTS.md, with a scoped merger follow-up
+\* before another issue starts. Decision dependents were not supplied here;
+\* dependency review remains required before ratification.
 EXTENDS Naturals, FiniteSets, Sequences
 
-CONSTANTS Actors, Writers, Bots, Questions, Proposals, Heads, NoP, NoHead, NoActor,
-          PullRequests, SourcePR, FollowPR, NoPR, Decisions,
-          WorkflowInitial, WorkflowViewRows, WorkflowStepRows, BaseRefs, TrustedBases,
-          NoSource, NoPermit, NoAudit
+CONSTANTS Actors, Writers, Bots, Questions, Proposals, ModeledProposal,
+          Heads, NoP, NoHead, NoActor, NoRebuildReceipt
 
 VARIABLES state, open, proposal, amends, base, ratified, ratifiedBase,
           head, gate, prLock, scope, mergedBy, mergedHead, directedBy,
           stops, failure, rebuiltAfter,
-          sourceActor, source, follow, permit, audit
-
-ordinaryVars == <<state, open, proposal, amends, base, ratified, ratifiedBase,
-          head, gate, prLock, scope, mergedBy, mergedHead, directedBy,
-          stops, failure, rebuiltAfter>>
-
-followVars == <<sourceActor, source, follow, permit, audit>>
+          draftOrigin, githubClosed, retryIntent, rebuildReceipt
 
 vars == <<state, open, proposal, amends, base, ratified, ratifiedBase,
           head, gate, prLock, scope, mergedBy, mergedHead, directedBy,
           stops, failure, rebuiltAfter,
-          sourceActor, source, follow, permit, audit>>
+          draftOrigin, githubClosed, retryIntent, rebuildReceipt>>
+
+\* Issue #975, parent #945 option 1: an unmerged modeled failed draft can
+\* be rebuilt only for a writer's retry posted after GitHub's close event.
+\* D-0064/D-0105: these changed statements require separate ratification.
+\* Refines D-0202/D-0209 and the retry boundary of D-0191/D-0218.
+\* D-0465 removes D-0293's unused decision-follow-up adapter here only;
+\* factory/decision-followup and ordinary watcher integration are separate.
+\* No new clocks, counters, histories or sets of attempts are introduced.
+\* ModeledProposals partitions ratified proposals from the existing plan path.
+\* A current draft has one origin; a retry intent belongs only to that draft.
+\* githubClosed records the external close, independently of the factory post.
+\* A later observation of a merge consumes all pending close/retry authority.
+\* rebuildReceipt is a one-step audit, discarded when the next build runs;
+\* rebuiltAfter alone survives long enough to witness that build's outcome.
 
 Kinds == {"none", "asked", "proposed", "stuck", "unsupported",
           "ratified", "pr_open", "failed", "merged", "closed"}
 
-\* Why the issue's latest failure happened.
 Failures == {"none", "stopped", "limit", "gate", "ci", "unmergeable"}
 
-\* rebuiltAfter is the failure a writer's retry last built the ratified
-\* proposal again after, while the factory's run of the new build is all
-\* there is to see: drafting again, a push to the pull request or a move of
-\* the base branch forgets it. Only RebuildsOwnFailures and the witnesses of
-\* a rebuild read it, and forgetting it keeps the model from holding every
-\* later state twice.
-
-\* Builds of an issue that may stop partway before the factory refuses another.
 MaxStops == 2
 
-\* Only people with write access who are not bots direct the factory.
 Directors == Writers \ Bots
+
+ModeledProposals == {ModeledProposal}
 
 Locks == Proposals \cup {NoP}
 
-\* States in which a ratified proposal is being built or has been merged.
 Building == {"ratified", "pr_open", "failed", "merged"}
 
 FactoryMerged == state = "merged" /\ mergedBy = "factory"
 
-\* The original issue variables continue to describe the ordinary source build.
-\* Follow-up work has separate authority and never changes that history.
-\* WorkflowSteps and WorkflowViews are an interface to the independently proved,
-\* amended decision-followup.Workflow, not a replacement implementation of it.
-\* A step is <<before token, operation, effect outcome, after token>>.
-\* A view is <<token, phase, human hold, allowance token, repairs used>>.
-\* The checking bounds supply small illustrative accepted paths. Production
-\* acceptance must come from that Workflow for the entire matching context.
 
-\* TLC config values support nested sets; these tagged rows encode tuples
-\* without baking the external Workflow relation into pinned helper definitions.
-RowField(row, tag) ==
-    CHOOSE value \in ((CHOOSE field \in row : tag \in field) \ {tag}) : TRUE
+ClosedRebuildReasons == {"closed-gate", "closed-ci"}
 
-RowRepairCount(value) ==
-    CASE value = "0" -> 0
-      [] value = "1" -> 1
-      [] value = "2" -> 2
-      [] OTHER -> 3
+RebuildReasons == Failures \cup ClosedRebuildReasons
 
-WorkflowViews ==
-    {<<RowField(row, "tokenTag"), RowField(row, "phaseTag"),
-       RowField(row, "holdTag") = "true", RowField(row, "allowanceTag"),
-       RowRepairCount(RowField(row, "repairsTag"))>> : row \in WorkflowViewRows}
+DraftOrigins == {"none", "gate", "ci"}
 
-WorkflowSteps ==
-    {<<RowField(row, "beforeTag"), RowField(row, "operationTag"),
-       RowField(row, "outcomeTag"), RowField(row, "afterTag")>> : row \in WorkflowStepRows}
+RetryIntents == {"none", "watch", "rebuild", "again"}
 
-CoreStates == {v[1] : v \in WorkflowViews}
+RebuildReceiptType ==
+    [eligible : BOOLEAN, closed : BOOLEAN, intent : RetryIntents,
+     merged : BOOLEAN, proposal : Locks, ratification : Locks, basis : Locks]
 
-CoreView(c) == CHOOSE v \in WorkflowViews : v[1] = c
-
-CorePhase(c) == CoreView(c)[2]
-
-CoreHold(c) == CoreView(c)[3]
-
-CoreAllowance(c) == CoreView(c)[4]
-
-CoreRepairs(c) == CoreView(c)[5]
-
-CoreOperations == {"open", "classify", "repair", "effect", "close", "retry", "resume", "merge"}
-
-CoreOutcomes == {t[3] : t \in WorkflowSteps}
-
-CoreTransitionType == CoreStates \X CoreOperations \X CoreOutcomes \X CoreStates
-
-AllowedFollowupArtifacts == {"decisions/", "SPEC.md", "README.md"}
-
-\* Artifact values denote path classes; decisions/ includes its descendants.
-ArtifactClasses == AllowedFollowupArtifacts \cup {"project-code"}
-
-FollowGateResults == {"none", "pass", "fail", "skip"}
-
-SourceHistory ==
-    [state |-> state, proposal |-> proposal, ratified |-> ratified,
-     ratifiedBase |-> ratifiedBase, amends |-> amends, open |-> open,
-     head |-> head, prLock |-> prLock, mergedBy |-> mergedBy,
-     mergedHead |-> mergedHead, merger |-> sourceActor]
-
-SourceHistoryType ==
-    [state : Kinds, proposal : Locks, ratified : Locks, ratifiedBase : Locks,
-     amends : Locks, open : SUBSET Questions, head : Heads \cup {NoHead},
-     prLock : Locks, mergedBy : {"nobody", "factory", "other"},
-     mergedHead : Heads \cup {NoHead}, merger : Actors \cup {NoActor}]
-
-AuthorityType == Locks \X PullRequests \X Decisions
-
-SourceType ==
-    [history : SourceHistoryType, isPlan : BOOLEAN, owes : BOOLEAN,
-     pr : PullRequests, decision : Decisions, claim : AuthorityType,
-     candidatePR : PullRequests]
-
-FollowType ==
-    [pr : PullRequests \cup {NoPR}, head : Heads \cup {NoHead},
-     ciHead : Heads \cup {NoHead}, gate : FollowGateResults,
-     decisions : BOOLEAN, graph : BOOLEAN, scopeHead : Heads \cup {NoHead},
-     paths : SUBSET ArtifactClasses, tied : BOOLEAN, target : BaseRefs,
-     core : CoreStates, mergedHead : Heads \cup {NoHead},
-     outcome : CoreOutcomes \cup {"none"}, resumed : BOOLEAN,
-     planRatification : Locks, projectLock : Locks]
-
-ContextType ==
-    [authority : AuthorityType, sourcePR : PullRequests, pr : PullRequests,
-     head : Heads \cup {NoHead}, core : CoreStates,
-     actor : Actors \cup {NoActor}, authenticated : BOOLEAN,
-     ci : (Heads \cup {NoHead}) \X FollowGateResults \X BOOLEAN \X BOOLEAN,
-     scope : (Heads \cup {NoHead}) \X (SUBSET ArtifactClasses) \X BOOLEAN,
-     target : BaseRefs]
-
-PermitType == [transition : CoreTransitionType, context : ContextType]
-
-AuditType ==
-    [receipt : PermitType, request : ContextType,
-     beforePR : PullRequests \cup {NoPR}, afterPR : PullRequests \cup {NoPR},
-     beforeCore : CoreStates, afterCore : CoreStates,
-     operation : CoreOperations, outcome : CoreOutcomes]
-
-FollowupTypes ==
-    /\ sourceActor \in Actors \cup {NoActor}
-    /\ source \in {NoSource} \cup SourceType
-    /\ follow \in FollowType
-    /\ permit \in {NoPermit} \cup PermitType
-    /\ audit \in {NoAudit} \cup AuditType
-
-SourceAuthority == <<source.history.ratified, source.pr, source.decision>>
-
-EligibleSource ==
-    /\ source # NoSource
-    /\ source.isPlan
-    /\ source.owes
-    /\ source.history.state = "merged"
-    /\ source.history.ratified # NoP
-    /\ source.history.proposal = source.history.ratified
-    /\ source.history.prLock = source.history.ratified
-    /\ source.history.mergedHead = source.history.head
-    /\ source.history.mergedHead # NoHead
-    /\ source.pr = SourcePR
-
-\* FollowPR denotes the PR identity in the independently verified obligation
-\* binding. Other PRs may present the identical branch name and claimed source.
-VerifiedAssociation ==
-    /\ source.claim = SourceAuthority
-    /\ source.candidatePR = FollowPR
-    /\ source.candidatePR # source.pr
-
-FollowupActive == follow.pr # NoPR
-
-FollowupMerged == FollowupActive /\ CorePhase(follow.core) = "merged"
-
-FollowupScopeOK ==
-    /\ follow.scopeHead = follow.head
-    /\ follow.paths \subseteq AllowedFollowupArtifacts
-    /\ follow.tied
-
-FollowupChecksOK ==
-    /\ follow.ciHead = follow.head
-    /\ follow.decisions
-    /\ follow.graph
-    /\ follow.gate \in {"pass", "skip"}
-    /\ (follow.gate = "skip" => FollowupScopeOK)
-
-\* The receipt binds even observations that can change while a core call is
-\* outstanding. A fresh head or new scope/check evidence needs fresh acceptance.
-FollowContext(a, authenticated) ==
-    [authority |-> source.claim, sourcePR |-> source.pr,
-     pr |-> source.candidatePR, head |-> follow.head, core |-> follow.core,
-     actor |-> a, authenticated |-> authenticated,
-     ci |-> <<follow.ciHead, follow.gate, follow.decisions, follow.graph>>,
-     scope |-> <<follow.scopeHead, follow.paths, follow.tied>>,
-     target |-> follow.target]
-
-FollowupSourceAuthorized == FollowupActive => EligibleSource
-
-FollowupAssociationAuthenticated == FollowupActive => VerifiedAssociation
-
-FollowupSourcePreserved == source # NoSource => SourceHistory = source.history
-
-FollowupStableIdentity ==
-    /\ (FollowupActive => follow.pr = source.candidatePR /\ follow.pr # source.pr)
-    /\ (audit # NoAudit /\ audit.beforePR # NoPR => audit.afterPR = audit.beforePR)
-
-FollowupNoNewRatification ==
-    /\ follow.planRatification = NoP
-    /\ follow.projectLock = NoP
-
-FollowupMergedCurrentHead == FollowupMerged => follow.mergedHead = follow.head
-
-FollowupNarrowMerge == FollowupMerged => FollowupScopeOK
-
-FollowupCurrentDecisionChecks == FollowupMerged => FollowupChecksOK
-
-FollowupTrustedBase == FollowupMerged => follow.target \in TrustedBases
-
-FollowupCommandsAuthorized ==
-    audit # NoAudit /\ audit.operation \in {"retry", "resume"} =>
-        /\ audit.request.actor \in Directors
-        /\ audit.request.authenticated
-
-FollowupCoreAccepted ==
-    audit # NoAudit =>
-        /\ audit.receipt = permit
-        /\ audit.receipt.transition \in WorkflowSteps
-        /\ audit.receipt.context = audit.request
-        /\ audit.beforeCore = audit.receipt.transition[1]
-        /\ audit.beforeCore = audit.request.core
-        /\ audit.afterCore = audit.receipt.transition[4]
-        /\ follow.core = audit.afterCore
-        /\ audit.operation = audit.receipt.transition[2]
-        /\ audit.outcome = audit.receipt.transition[3]
-        /\ follow.outcome = audit.outcome
-
-FollowupHumanHold ==
-    /\ (FollowupActive /\ CorePhase(follow.core) = "closed" => CoreHold(follow.core))
-    /\ (FollowupMerged => ~CoreHold(follow.core))
-    /\ (audit # NoAudit /\ CoreHold(audit.beforeCore) /\ ~CoreHold(audit.afterCore)
-           => audit.operation = "resume")
-
-FollowupRetryRenewsAllowance ==
-    audit # NoAudit /\ audit.operation = "retry" =>
-        /\ CorePhase(audit.beforeCore) = "blocked"
-        /\ CoreAllowance(audit.afterCore) # CoreAllowance(audit.beforeCore)
-        /\ CoreRepairs(audit.afterCore) = 0
-
-FollowupClosedRetryResumes ==
-    audit # NoAudit /\ audit.operation = "resume" =>
-        /\ CorePhase(audit.beforeCore) = "closed"
-        /\ audit.afterPR = audit.beforePR
-        /\ audit.afterPR # NoPR
-
-FollowupTwoRepairsPerAllowance == FollowupActive => CoreRepairs(follow.core) \in 0..2
-
-HumanMergedPlanFollowupMerges ==
-    /\ FollowupMerged
-    /\ source.history.mergedBy = "other"
-    /\ source.history.merger \in Directors
-
-ClosedFollowupResumesSamePR ==
-    /\ FollowupActive
-    /\ follow.resumed
-    /\ CorePhase(follow.core) = "open"
-    /\ follow.pr = FollowPR
-    /\ ~CoreHold(follow.core)
-
-SkippedProjectGateFollowupMerges == FollowupMerged /\ follow.gate = "skip"
-
-BlockedFollowupGetsNewAllowance == audit # NoAudit /\ audit.operation = "retry"
-
-ClosedFollowupKeepsHold == FollowupActive /\ CorePhase(follow.core) = "closed" /\ CoreHold(follow.core)
-
-AcceptedEffectFailurePreserved == audit # NoAudit /\ audit.operation = "effect" /\ audit.outcome = "failed"
-
+\* This is evidence of the immediately preceding transition, never authority
+\* for a later attempt, and it contains no old head, CI, lock or scope data.
+ClosedRebuildRecorded == state = "ratified" /\ rebuiltAfter \in ClosedRebuildReasons
 
 TypeOK ==
     /\ state \in Kinds
@@ -298,8 +124,11 @@ TypeOK ==
     /\ directedBy \in Actors \cup {NoActor}
     /\ stops \in Nat
     /\ failure \in Failures
-    /\ rebuiltAfter \in Failures
-    /\ FollowupTypes
+    /\ rebuiltAfter \in RebuildReasons
+    /\ draftOrigin \in DraftOrigins
+    /\ githubClosed \in BOOLEAN
+    /\ retryIntent \in RetryIntents
+    /\ rebuildReceipt \in {NoRebuildReceipt} \cup RebuildReceiptType
 
 OnlyDirectorsDirect == directedBy \in Directors \cup {NoActor}
 
@@ -322,8 +151,6 @@ StopLimit == stops <= MaxStops
 
 StoppedHasNoPullRequest == failure \in {"stopped", "limit"} => head = NoHead
 
-\* When a ratified proposal waits for its build, nothing is left of an earlier
-\* pull request: no head, CI result, lock, scope or merge.
 BuildStartsClean ==
     state = "ratified" =>
         /\ head = NoHead
@@ -333,12 +160,10 @@ BuildStartsClean ==
         /\ mergedBy = "nobody"
         /\ mergedHead = NoHead
 
-\* A retry retires a pull request to build its ratified proposal again only
-\* after the build failed its own gate in the factory's run, never after CI's
-\* gate failed or the pull request couldn't merge.
-RebuildsOwnFailures == rebuiltAfter \in {"none", "gate"}
+RebuildsOwnFailures ==
+    /\ rebuiltAfter \in {"none", "gate"} \cup ClosedRebuildReasons
+    /\ rebuiltAfter = "gate" => ratified \notin ModeledProposals
 
-\* Witnesses.
 QuestionsAsked == state = "asked"
 
 GotStuck == state = "stuck"
@@ -370,8 +195,75 @@ RebuiltAndStopped == rebuiltAfter = "gate" /\ state = "failed" /\ failure = "sto
 RebuiltFailedAgain == rebuiltAfter = "gate" /\ state = "failed" /\ failure = "gate" /\ head # NoHead
 
 
-\* The draft model.
-OrdinaryInit ==
+ClosedRebuildAuthorized ==
+    ClosedRebuildRecorded =>
+        /\ rebuildReceipt # NoRebuildReceipt
+        /\ rebuildReceipt.eligible
+        /\ rebuildReceipt.closed
+        /\ rebuildReceipt.intent = "rebuild"
+        /\ ~rebuildReceipt.merged
+
+ClosedRebuildKeepsRatification ==
+    ClosedRebuildRecorded =>
+        /\ proposal = rebuildReceipt.proposal
+        /\ ratified = rebuildReceipt.ratification
+        /\ ratifiedBase = rebuildReceipt.basis
+
+ClosedRebuildResetsStops == ClosedRebuildRecorded => stops = 0
+
+RetryAttachedToDraft ==
+    retryIntent # "none" =>
+        /\ draftOrigin # "none"
+        /\ head # NoHead
+        /\ state \in {"failed", "pr_open", "closed"}
+        /\ proposal = ratified
+        /\ ratified \in ModeledProposals
+        /\ mergedBy = "nobody"
+
+WatchCloseNeedsAnotherRetry ==
+    retryIntent = "again" => state = "closed" /\ githubClosed
+
+DraftProvenanceIsLive ==
+    /\ (draftOrigin # "none" =>
+           /\ ratified \in ModeledProposals
+           /\ proposal = ratified
+           /\ head # NoHead
+           /\ state \in {"pr_open", "failed", "closed"}
+           /\ mergedBy = "nobody")
+    /\ (githubClosed => draftOrigin # "none")
+    /\ (rebuildReceipt # NoRebuildReceipt => ClosedRebuildRecorded)
+
+\* Temporal safety: classify a posted retry against GitHub's close record,
+\* and do not promote or silently consume a pending watch after that close.
+RetryFollowsClose ==
+    [][ /\ (retryIntent' = "rebuild" /\ retryIntent # "rebuild" =>
+               githubClosed /\ retryIntent \in {"none", "again"})
+        /\ (retryIntent = "watch" /\ githubClosed /\ draftOrigin' # "none" =>
+               retryIntent' \in {"watch", "again"}) ]_vars
+
+ClosedOwnGateRetryReady == rebuiltAfter = "closed-gate" /\ state = "ratified"
+
+ClosedCIRetryReady == rebuiltAfter = "closed-ci" /\ state = "ratified"
+
+ClosedOwnGateRetryMerges == rebuiltAfter = "closed-gate" /\ FactoryMerged
+
+ClosedOwnGateRetryFailsAgain == rebuiltAfter = "closed-gate" /\ OwnGateFailed
+
+ClosedOwnGateRetryStops == rebuiltAfter = "closed-gate" /\ BuildStopped
+
+ClosedCIRetryMerges == rebuiltAfter = "closed-ci" /\ FactoryMerged
+
+ClosedCIRetryFailsAgain == rebuiltAfter = "closed-ci" /\ OwnGateFailed
+
+ClosedCIRetryStops == rebuiltAfter = "closed-ci" /\ BuildStopped
+
+PendingWatchAnsweredClosed == retryIntent = "again" /\ state = "closed"
+
+RetryPostedBeforeCloseReport == retryIntent = "rebuild" /\ state # "closed"
+
+RetryPostedAfterCloseReport == retryIntent = "rebuild" /\ state = "closed"
+
+Init ==
     /\ state = "none"
     /\ open = {}
     /\ proposal = NoP
@@ -389,6 +281,10 @@ OrdinaryInit ==
     /\ stops = 0
     /\ failure = "none"
     /\ rebuiltAfter = "none"
+    /\ draftOrigin = "none"
+    /\ githubClosed = FALSE
+    /\ retryIntent = "none"
+    /\ rebuildReceipt = NoRebuildReceipt
 
 ResetPR ==
     /\ head' = NoHead
@@ -420,6 +316,10 @@ Draft(d) ==
     /\ open' = d.open
     /\ proposal' = d.p
     /\ amends' = IF d.kind = "proposed" THEN base ELSE NoP
+    /\ draftOrigin' = "none"
+    /\ githubClosed' = FALSE
+    /\ retryIntent' = "none"
+    /\ rebuildReceipt' = NoRebuildReceipt
 
 Solve(a, d) ==
     /\ a \in Directors
@@ -444,7 +344,8 @@ Choose(a, q, d) ==
           ELSE /\ open' = open \ {q}
                /\ UNCHANGED <<state, proposal, amends, base, ratified, ratifiedBase,
                               head, gate, prLock, scope, mergedBy, mergedHead,
-                              stops, failure, rebuiltAfter>>
+                              stops, failure, rebuiltAfter,
+                              draftOrigin, githubClosed, retryIntent, rebuildReceipt>>
 
 Ratify(a, p) ==
     /\ a \in Directors
@@ -459,6 +360,7 @@ Ratify(a, p) ==
     /\ UNCHANGED <<open, proposal, amends, base,
                    head, gate, prLock, scope, mergedBy, mergedHead,
                    stops, failure, rebuiltAfter>>
+    /\ UNCHANGED <<draftOrigin, githubClosed, retryIntent, rebuildReceipt>>
 
 Build(h) ==
     /\ state = "ratified"
@@ -471,6 +373,10 @@ Build(h) ==
     /\ scope' = "one"
     /\ UNCHANGED <<open, proposal, amends, base, ratified, ratifiedBase,
                    mergedBy, mergedHead, directedBy, stops, failure, rebuiltAfter>>
+    /\ draftOrigin' = "none"
+    /\ githubClosed' = FALSE
+    /\ retryIntent' = "none"
+    /\ rebuildReceipt' = NoRebuildReceipt
 
 \* The build starts, then stops before it makes a pull request.
 StopBuild ==
@@ -481,6 +387,10 @@ StopBuild ==
     /\ failure' = "stopped"
     /\ UNCHANGED <<open, proposal, amends, base, ratified, ratifiedBase,
                    head, gate, prLock, scope, mergedBy, mergedHead, directedBy, rebuiltAfter>>
+    /\ draftOrigin' = "none"
+    /\ githubClosed' = FALSE
+    /\ retryIntent' = "none"
+    /\ rebuildReceipt' = NoRebuildReceipt
 
 \* Two builds have already stopped partway, so the factory won't start another.
 RefuseBuild ==
@@ -491,6 +401,10 @@ RefuseBuild ==
     /\ UNCHANGED <<open, proposal, amends, base, ratified, ratifiedBase,
                    head, gate, prLock, scope, mergedBy, mergedHead, directedBy,
                    stops, rebuiltAfter>>
+    /\ draftOrigin' = "none"
+    /\ githubClosed' = FALSE
+    /\ retryIntent' = "none"
+    /\ rebuildReceipt' = NoRebuildReceipt
 
 \* The code fails the gate in the factory's own run: it opens a draft pull
 \* request and posts that the build failed.
@@ -506,9 +420,14 @@ BuildFailsGate(h) ==
     /\ failure' = "gate"
     /\ UNCHANGED <<open, proposal, amends, base, ratified, ratifiedBase,
                    mergedBy, mergedHead, directedBy, stops, rebuiltAfter>>
+    /\ draftOrigin' = IF ratified \in ModeledProposals THEN "gate" ELSE "none"
+    /\ githubClosed' = FALSE
+    /\ retryIntent' = "none"
+    /\ rebuildReceipt' = NoRebuildReceipt
 
 \* Someone pushes a new head commit to the pull request, with any content.
 Push(h, l, s) ==
+    /\ ~githubClosed
     /\ state \in {"pr_open", "failed"}
     /\ head # NoHead
     /\ h # head
@@ -519,9 +438,11 @@ Push(h, l, s) ==
     /\ rebuiltAfter' = "none"
     /\ UNCHANGED <<state, open, proposal, amends, base, ratified, ratifiedBase,
                    mergedBy, mergedHead, directedBy, stops, failure>>
+    /\ UNCHANGED <<draftOrigin, githubClosed, retryIntent, rebuildReceipt>>
 
 \* CI's gate reports result r on the pull request's current head.
 CIGate(r) ==
+    /\ ~githubClosed
     /\ state \in {"pr_open", "failed"}
     /\ head # NoHead
     /\ gate[head] = "pending"
@@ -530,8 +451,10 @@ CIGate(r) ==
     /\ UNCHANGED <<state, open, proposal, amends, base, ratified, ratifiedBase,
                    head, prLock, scope, mergedBy, mergedHead, directedBy,
                    stops, failure, rebuiltAfter>>
+    /\ UNCHANGED <<draftOrigin, githubClosed, retryIntent, rebuildReceipt>>
 
 NoticeFail ==
+    /\ ~githubClosed
     /\ state = "pr_open"
     /\ gate[head] = "fail"
     /\ state' = "failed"
@@ -539,10 +462,13 @@ NoticeFail ==
     /\ UNCHANGED <<open, proposal, amends, base, ratified, ratifiedBase,
                    head, gate, prLock, scope, mergedBy, mergedHead, directedBy,
                    stops, rebuiltAfter>>
+    /\ draftOrigin' = IF draftOrigin # "none" THEN "ci" ELSE "none"
+    /\ UNCHANGED <<githubClosed, retryIntent, rebuildReceipt>>
 
 \* CI's gate passed, but the pull request changes more than its one project
 \* or its lock isn't the ratified proposal.
 NoticeUnmergeable ==
+    /\ ~githubClosed
     /\ state = "pr_open"
     /\ gate[head] = "pass"
     /\ (scope # "one" \/ prLock # ratified)
@@ -551,25 +477,31 @@ NoticeUnmergeable ==
     /\ UNCHANGED <<open, proposal, amends, base, ratified, ratifiedBase,
                    head, gate, prLock, scope, mergedBy, mergedHead, directedBy,
                    stops, rebuiltAfter>>
+    /\ UNCHANGED <<draftOrigin, githubClosed, retryIntent, rebuildReceipt>>
 
 \* Retry reopens a failed pull request, or builds a stopped build's ratified
 \* proposal again with the stop limit reset.
 Retry(a) ==
+    /\ ~githubClosed
+    /\ retryIntent = "none"
     /\ a \in Directors
     /\ state = "failed"
     /\ directedBy' = a
+    /\ rebuiltAfter' = IF head = NoHead THEN "none" ELSE rebuiltAfter
     /\ failure' = "none"
     /\ IF head = NoHead
           THEN state' = "ratified" /\ stops' = 0
           ELSE state' = "pr_open" /\ UNCHANGED stops
     /\ UNCHANGED <<open, proposal, amends, base, ratified, ratifiedBase,
-                   head, gate, prLock, scope, mergedBy, mergedHead, rebuiltAfter>>
+                   head, gate, prLock, scope, mergedBy, mergedHead>>
+    /\ UNCHANGED <<draftOrigin, githubClosed, retryIntent, rebuildReceipt>>
 
 \* Rebuild builds the ratified proposal again after the build failed its own
 \* gate in the factory's run and left a draft pull request. The ratification
 \* stands; the draft, its head and CI's result there are retired, so none of
 \* them stands for the next build, and the stops are counted afresh.
 Rebuild(a) ==
+    /\ ratified \notin ModeledProposals
     /\ a \in Directors
     /\ state = "failed"
     /\ failure = "gate"
@@ -581,8 +513,13 @@ Rebuild(a) ==
     /\ rebuiltAfter' = failure
     /\ ResetPR
     /\ UNCHANGED <<open, proposal, amends, base, ratified, ratifiedBase>>
+    /\ draftOrigin' = "none"
+    /\ githubClosed' = FALSE
+    /\ retryIntent' = "none"
+    /\ rebuildReceipt' = NoRebuildReceipt
 
 Merge ==
+    /\ ~githubClosed
     /\ state = "pr_open"
     /\ gate[head] = "pass"
     /\ scope = "one"
@@ -593,6 +530,10 @@ Merge ==
     /\ base' = prLock
     /\ UNCHANGED <<open, proposal, amends, ratified, ratifiedBase,
                    head, gate, prLock, scope, directedBy, stops, failure, rebuiltAfter>>
+    /\ draftOrigin' = "none"
+    /\ githubClosed' = FALSE
+    /\ retryIntent' = "none"
+    /\ rebuildReceipt' = NoRebuildReceipt
 
 OthersMerge ==
     /\ state \in {"pr_open", "failed"}
@@ -604,6 +545,10 @@ OthersMerge ==
     /\ failure' = "none"
     /\ UNCHANGED <<open, proposal, amends, ratified, ratifiedBase,
                    head, gate, prLock, scope, directedBy, stops, rebuiltAfter>>
+    /\ draftOrigin' = "none"
+    /\ githubClosed' = FALSE
+    /\ retryIntent' = "none"
+    /\ rebuildReceipt' = NoRebuildReceipt
 
 OthersClose ==
     /\ state \in {"pr_open", "failed"}
@@ -613,6 +558,8 @@ OthersClose ==
     /\ UNCHANGED <<open, proposal, amends, base, ratified, ratifiedBase,
                    head, gate, prLock, scope, mergedBy, mergedHead, directedBy,
                    stops, rebuiltAfter>>
+    /\ githubClosed' = (draftOrigin # "none")
+    /\ UNCHANGED <<draftOrigin, retryIntent, rebuildReceipt>>
 
 \* The base branch's lock changes elsewhere.
 BaseMoves(l) ==
@@ -622,14 +569,86 @@ BaseMoves(l) ==
     /\ UNCHANGED <<state, open, proposal, amends, ratified, ratifiedBase,
                    head, gate, prLock, scope, mergedBy, mergedHead, directedBy,
                    stops, failure>>
+    /\ rebuildReceipt' = NoRebuildReceipt
+    /\ UNCHANGED <<draftOrigin, githubClosed, retryIntent>>
 
 Finished == state = "merged" /\ UNCHANGED vars
+
+
+
+\* A human's close in GitHub precedes or follows the comment's posting; the
+\* watcher need not yet have reported it. No timestamp or history is stored.
+GitHubClosesDraft ==
+    /\ state \in {"pr_open", "failed"}
+    /\ draftOrigin # "none"
+    /\ ~githubClosed
+    /\ githubClosed' = TRUE
+    /\ UNCHANGED <<state, open, proposal, amends, base, ratified, ratifiedBase,
+                   head, gate, prLock, scope, mergedBy, mergedHead, directedBy,
+                   stops, failure, rebuiltAfter, draftOrigin, retryIntent,
+                   rebuildReceipt>>
+
+\* Posting and answering are separate. The command is classified against
+\* GitHub's close record at posting time, never the time of OthersClose.
+PostModeledRetry(a) ==
+    /\ a \in Directors
+    /\ draftOrigin # "none"
+    /\ state \in {"pr_open", "failed", "closed"}
+    /\ retryIntent \in {"none", "again"}
+    /\ directedBy' = a
+    /\ retryIntent' = IF githubClosed THEN "rebuild" ELSE "watch"
+    /\ UNCHANGED <<state, open, proposal, amends, base, ratified, ratifiedBase,
+                   head, gate, prLock, scope, mergedBy, mergedHead,
+                   stops, failure, rebuiltAfter, draftOrigin, githubClosed,
+                   rebuildReceipt>>
+
+AnswerModeledWatch ==
+    /\ retryIntent = "watch"
+    /\ draftOrigin # "none"
+    /\ state' = IF githubClosed THEN "closed" ELSE "pr_open"
+    /\ retryIntent' = IF githubClosed THEN "again" ELSE "none"
+    /\ failure' = "none"
+    /\ UNCHANGED <<open, proposal, amends, base, ratified, ratifiedBase,
+                   head, gate, prLock, scope, mergedBy, mergedHead, directedBy,
+                   stops, rebuiltAfter, draftOrigin, githubClosed,
+                   rebuildReceipt>>
+
+\* Capture actual pre-transition facts, including the old proposal and
+\* ratification; this helper conveys no authority and performs no transition.
+ClosedRebuildEvidence ==
+    [eligible |-> draftOrigin # "none" /\ ratified \in ModeledProposals,
+     closed |-> githubClosed, intent |-> retryIntent,
+     merged |-> state = "merged" \/ mergedBy # "nobody",
+     proposal |-> proposal, ratification |-> ratified, basis |-> ratifiedBase]
+
+RebuildClosedDraft ==
+    /\ directedBy \in Directors
+    /\ retryIntent = "rebuild"
+    /\ draftOrigin # "none"
+    /\ githubClosed
+    /\ state \in {"pr_open", "failed", "closed"}
+    /\ ratified \in ModeledProposals
+    /\ ratified = proposal
+    /\ mergedBy = "nobody"
+    /\ state' = "ratified"
+    /\ failure' = "none"
+    /\ stops' = 0
+    /\ rebuiltAfter' = IF draftOrigin = "ci" THEN "closed-ci" ELSE "closed-gate"
+    /\ rebuildReceipt' = ClosedRebuildEvidence
+    /\ draftOrigin' = "none"
+    /\ githubClosed' = FALSE
+    /\ retryIntent' = "none"
+    /\ ResetPR
+    /\ UNCHANGED <<open, proposal, amends, base, ratified, ratifiedBase, directedBy>>
+
+Wait == UNCHANGED vars
 
 OrdinaryNext ==
     \/ \E a \in Actors :
         \/ \E d \in Drafts : Solve(a, d) \/ Revise(a, d)
         \/ Retry(a)
         \/ Rebuild(a)
+        \/ PostModeledRetry(a)
         \/ \E q \in Questions, d \in Drafts : Choose(a, q, d)
         \/ \E p \in Proposals : Ratify(a, p)
     \/ \E h \in Heads : Build(h) \/ BuildFailsGate(h)
@@ -641,15 +660,20 @@ OrdinaryNext ==
     \/ NoticeUnmergeable
     \/ Merge
     \/ OthersClose
+    \/ GitHubClosesDraft
+    \/ AnswerModeledWatch \/ RebuildClosedDraft
     \/ \E l \in Locks : BaseMoves(l)
     \/ Finished
 
-\* Known bugs.
 
-\* A bot or someone without write access gets the factory to take the issue.
+OrdinaryStep == OrdinaryNext \/ OthersMerge
+
+Next ==
+    \/ OrdinaryStep
+    \/ Wait
+
 ObeyAnyone ==
-    /\ UNCHANGED followVars
-    /\ source = NoSource
+    /\ UNCHANGED <<draftOrigin, githubClosed, retryIntent, rebuildReceipt>>
     /\ (
         \E a \in Actors \ Directors :
             /\ state \in {"none", "stuck", "unsupported", "closed"}
@@ -660,10 +684,8 @@ ObeyAnyone ==
                            stops, failure, rebuiltAfter>>
         )
 
-\* A ratify naming an earlier proposal's hash is accepted.
 RatifyEarlier ==
-    /\ UNCHANGED followVars
-    /\ source = NoSource
+    /\ UNCHANGED <<draftOrigin, githubClosed, retryIntent, rebuildReceipt>>
     /\ (
         \E a \in Directors, p \in Proposals \ {proposal} :
             /\ state = "proposed"
@@ -677,13 +699,12 @@ RatifyEarlier ==
                            stops, failure, rebuiltAfter>>
         )
 
-\* An amendment is ratified after the base branch's lock has moved.
 RatifyOverMovedLock ==
-    /\ UNCHANGED followVars
-    /\ source = NoSource
+    /\ UNCHANGED <<draftOrigin, githubClosed, retryIntent, rebuildReceipt>>
     /\ (
         \E a \in Directors :
             /\ state = "proposed"
+            /\ base # amends
             /\ state' = "ratified"
             /\ ratified' = proposal
             /\ ratifiedBase' = base
@@ -693,13 +714,12 @@ RatifyOverMovedLock ==
                            stops, failure, rebuiltAfter>>
         )
 
-\* The factory merges whichever head passed CI, not the current one.
 MergeOnAnyPass ==
-    /\ UNCHANGED followVars
-    /\ source = NoSource
+    /\ UNCHANGED <<draftOrigin, githubClosed, retryIntent, rebuildReceipt>>
     /\ (
         \E h \in Heads :
             /\ state = "pr_open"
+            /\ h # head
             /\ gate[h] = "pass"
             /\ scope = "one"
             /\ prLock = ratified
@@ -711,12 +731,11 @@ MergeOnAnyPass ==
                            head, gate, prLock, scope, directedBy, stops, failure, rebuiltAfter>>
         )
 
-\* The factory merges without checking the project's lock.
 MergeIgnoringLock ==
-    /\ UNCHANGED followVars
-    /\ source = NoSource
+    /\ UNCHANGED <<draftOrigin, githubClosed, retryIntent, rebuildReceipt>>
     /\ (
         /\ state = "pr_open"
+        /\ prLock # ratified
         /\ gate[head] = "pass"
         /\ scope = "one"
         /\ state' = "merged"
@@ -727,10 +746,8 @@ MergeIgnoringLock ==
                        head, gate, prLock, scope, directedBy, stops, failure, rebuiltAfter>>
         )
 
-\* The factory starts a third build after two have stopped partway.
 StartPastLimit ==
-    /\ UNCHANGED followVars
-    /\ source = NoSource
+    /\ UNCHANGED <<draftOrigin, githubClosed, retryIntent, rebuildReceipt>>
     /\ (
         /\ state = "ratified"
         /\ stops = MaxStops
@@ -741,14 +758,12 @@ StartPastLimit ==
                        head, gate, prLock, scope, mergedBy, mergedHead, directedBy, rebuiltAfter>>
         )
 
-\* The factory merges a draft pull request whose own gate failed, before
-\* anyone says retry.
 MergeFailedBuild ==
-    /\ UNCHANGED followVars
-    /\ source = NoSource
+    /\ UNCHANGED <<draftOrigin, githubClosed, retryIntent, rebuildReceipt>>
     /\ (
         /\ state = "failed"
         /\ head # NoHead
+        /\ gate[head] # "pass"
         /\ state' = "merged"
         /\ mergedBy' = "factory"
         /\ mergedHead' = head
@@ -757,11 +772,8 @@ MergeFailedBuild ==
                        head, gate, prLock, scope, directedBy, stops, failure, rebuiltAfter>>
         )
 
-\* A retry builds a failed build again but keeps its draft's head, CI's
-\* result and lock for the next build.
 RebuildKeepsDraft ==
-    /\ UNCHANGED followVars
-    /\ source = NoSource
+    /\ UNCHANGED <<draftOrigin, githubClosed, retryIntent, rebuildReceipt>>
     /\ (
         \E a \in Directors :
             /\ state = "failed"
@@ -776,15 +788,13 @@ RebuildKeepsDraft ==
                            head, gate, prLock, scope, mergedBy, mergedHead>>
         )
 
-\* A retry builds a pull request that failed CI's gate again, instead of
-\* watching it again.
 RebuildAfterCI ==
-    /\ UNCHANGED followVars
-    /\ source = NoSource
+    /\ ~githubClosed
+    /\ UNCHANGED <<draftOrigin, githubClosed, retryIntent, rebuildReceipt>>
     /\ (
         \E a \in Directors :
             /\ state = "failed"
-            /\ failure \in {"gate", "ci"}
+            /\ failure = "ci"
             /\ head # NoHead
             /\ state' = "ratified"
             /\ directedBy' = a
@@ -796,327 +806,165 @@ RebuildAfterCI ==
         )
 
 
-\* Bounded environment and integration actions. The ordinary actions above
-\* retain their existing arguments and meaning for current watcher callers.
-FirstHead == CHOOSE h \in Heads : TRUE
+\* These deliberately wrong transitions record the real before-state so the
+\* ratified statements reject the missing guard, not a fabricated audit.
+UnauthorizedModeledRetry(a) ==
+    /\ a \in Actors \ Directors
+    /\ draftOrigin # "none"
+    /\ retryIntent = "none"
+    /\ directedBy' = a
+    /\ retryIntent' = IF githubClosed THEN "rebuild" ELSE "watch"
+    /\ UNCHANGED <<state, open, proposal, amends, base, ratified, ratifiedBase,
+                   head, gate, prLock, scope, mergedBy, mergedHead,
+                   stops, failure, rebuiltAfter, draftOrigin, githubClosed,
+                   rebuildReceipt>>
 
-OtherHead == CHOOSE h \in Heads : h # FirstHead
+RetryWithoutWriteAccess == \E a \in Actors \ Directors : UnauthorizedModeledRetry(a)
 
-FirstPlan == CHOOSE p \in Proposals : TRUE
+\* Effect shared only by counterexamples, never by an authorized action.
+BadClosedRebuildEffect ==
+    /\ state' = "ratified"
+    /\ failure' = "none"
+    /\ stops' = 0
+    /\ rebuiltAfter' = "closed-gate"
+    /\ rebuildReceipt' = ClosedRebuildEvidence
+    /\ draftOrigin' = "none"
+    /\ githubClosed' = FALSE
+    /\ retryIntent' = "none"
+    /\ ResetPR
+    /\ UNCHANGED <<open, proposal, amends, base, ratified, ratifiedBase, directedBy>>
 
-FirstDecision == CHOOSE d \in Decisions : TRUE
+RebuildWithoutEligibleClose ==
+    /\ state \in {"pr_open", "failed", "closed"}
+    /\ head # NoHead
+    /\ ratified \in ModeledProposals
+    /\ draftOrigin = "none" \/ ~githubClosed
+    /\ BadClosedRebuildEffect
 
-EmptyFollow ==
-    [pr |-> NoPR, head |-> NoHead, ciHead |-> NoHead, gate |-> "none",
-     decisions |-> FALSE, graph |-> FALSE, scopeHead |-> NoHead,
-     paths |-> {}, tied |-> FALSE, target |-> CHOOSE b \in TrustedBases : TRUE,
-     core |-> WorkflowInitial, mergedHead |-> NoHead,
-     outcome |-> "none", resumed |-> FALSE,
-     planRatification |-> NoP, projectLock |-> NoP]
+CloseAloneRebuilds ==
+    /\ state = "closed"
+    /\ draftOrigin # "none"
+    /\ githubClosed
+    /\ retryIntent = "none"
+    /\ BadClosedRebuildEffect
 
-Init ==
-    /\ OrdinaryInit
-    /\ sourceActor = NoActor
-    /\ source = NoSource
-    /\ follow = EmptyFollow
-    /\ permit = NoPermit
-    /\ audit = NoAudit
+PrecloseRetryRebuilds ==
+    /\ draftOrigin # "none"
+    /\ githubClosed
+    /\ retryIntent \in {"watch", "again"}
+    /\ BadClosedRebuildEffect
 
-\* Canonical source observations bound this interface check, while the ordinary
-\* issue continues to have its original behaviors while no follow-up is active;
-\* an ordinary step discards any pending observation or acceptance receipt.
-ObserveSource(mode) ==
-    /\ source = NoSource
-    /\ state \in {"pr_open", "merged"}
-    /\ proposal = FirstPlan
-    /\ ratified = FirstPlan
-    /\ amends = NoP
-    /\ ratifiedBase = NoP
-    /\ head = FirstHead
-    /\ prLock = ratified
-    /\ scope = "one"
-    /\ stops = 0
-    /\ failure = "none"
-    /\ rebuiltAfter = "none"
-    /\ gate = [h \in Heads |-> IF h = FirstHead THEN "pending" ELSE "none"]
-    /\ (state = "merged" => mergedBy = "other" /\ sourceActor \in Directors)
-    /\ (state = "pr_open" => sourceActor = NoActor)
-    /\ base = IF state = "merged" THEN ratified ELSE NoP
-    /\ source' =
-        [history |-> SourceHistory, isPlan |-> mode # "not-plan",
-         owes |-> mode # "non-owing", pr |-> SourcePR,
-         decision |-> FirstDecision,
-         claim |-> <<IF mode = "wrong-plan"
-                       THEN CHOOSE p \in Proposals : p # ratified
-                       ELSE ratified, SourcePR, FirstDecision>>,
-         candidatePR |-> IF mode = "forged-pr"
-                          THEN CHOOSE p \in PullRequests : p \notin {SourcePR, FollowPR}
-                          ELSE FollowPR]
-    /\ follow' = [EmptyFollow EXCEPT !.head = FirstHead,
-                  !.paths = AllowedFollowupArtifacts, !.tied = TRUE]
-    /\ UNCHANGED <<ordinaryVars, sourceActor, permit, audit>>
+RebuildMergedWork ==
+    /\ state = "merged"
+    /\ ratified \in ModeledProposals
+    /\ BadClosedRebuildEffect
 
-\* Name the observed merger explicitly so the explorer can enumerate this
-\* environment input without changing the ordinary OthersMerge operation.
-OthersMergeAs(a) == OthersMerge /\ sourceActor' = a
+ClosedRebuildKeepsEvidence ==
+    /\ retryIntent = "rebuild"
+    /\ draftOrigin # "none"
+    /\ githubClosed
+    /\ state' = "ratified"
+    /\ failure' = "none"
+    /\ stops' = 0
+    /\ rebuiltAfter' = "closed-gate"
+    /\ rebuildReceipt' = ClosedRebuildEvidence
+    /\ draftOrigin' = "none"
+    /\ githubClosed' = FALSE
+    /\ retryIntent' = "none"
+    /\ UNCHANGED <<open, proposal, amends, base, ratified, ratifiedBase,
+                   head, gate, prLock, scope, mergedBy, mergedHead, directedBy>>
 
-OrdinaryStep ==
-    /\ ~FollowupActive
-    /\ source' = NoSource
-    /\ follow' = EmptyFollow
-    /\ permit' = NoPermit
-    /\ audit' = NoAudit
-    /\ ((OrdinaryNext /\ UNCHANGED sourceActor)
-        \/ (\E a \in Actors : OthersMergeAs(a)))
+ClosedRebuildChangesProposal(p) ==
+    /\ p \in Proposals \ {proposal}
+    /\ retryIntent = "rebuild"
+    /\ draftOrigin # "none"
+    /\ githubClosed
+    /\ state' = "ratified"
+    /\ failure' = "none"
+    /\ stops' = 0
+    /\ rebuiltAfter' = "closed-gate"
+    /\ rebuildReceipt' = ClosedRebuildEvidence
+    /\ draftOrigin' = "none"
+    /\ githubClosed' = FALSE
+    /\ retryIntent' = "none"
+    /\ proposal' = p
+    /\ ratified' = p
+    /\ ResetPR
+    /\ UNCHANGED <<open, amends, base, ratifiedBase, directedBy>>
 
-\* CI and scope are independent observations. A push retains their old revision
-\* stamps, making stale evidence visible rather than turning it into a pass.
-ObserveFollowupCI(result) ==
-    /\ follow.ciHead # follow.head
-    /\ CorePhase(follow.core) # "merged"
-    /\ follow' = [follow EXCEPT !.ciHead = follow.head, !.gate = result[1],
-                  !.decisions = result[2], !.graph = result[3]]
-    /\ audit' = NoAudit
-    /\ UNCHANGED permit
+RebuildDifferentStatements == \E p \in Proposals : ClosedRebuildChangesProposal(p)
 
-ObserveFollowupScope ==
-    /\ follow.scopeHead # follow.head
-    /\ CorePhase(follow.core) # "merged"
-    /\ follow' = [follow EXCEPT !.scopeHead = follow.head]
-    /\ audit' = NoAudit
-    /\ UNCHANGED permit
+RetrySurvivesNewDraft ==
+    /\ state = "closed"
+    /\ retryIntent = "rebuild"
+    /\ state' = "proposed"
+    /\ ratified' = NoP
+    /\ ratifiedBase' = NoP
+    /\ failure' = "none"
+    /\ rebuiltAfter' = "none"
+    /\ draftOrigin' = "none"
+    /\ githubClosed' = FALSE
+    /\ rebuildReceipt' = NoRebuildReceipt
+    /\ ResetPR
+    /\ UNCHANGED <<open, proposal, amends, base, directedBy, stops, retryIntent>>
 
-PushFollowup(kind) ==
-    /\ FollowupActive
-    /\ CorePhase(follow.core) # "merged"
-    /\ follow.head = FirstHead
-    /\ follow' = [follow EXCEPT !.head = OtherHead,
-                  !.paths = IF kind = "broad"
-                              THEN AllowedFollowupArtifacts \cup {"project-code"}
-                              ELSE AllowedFollowupArtifacts,
-                  !.tied = kind # "unrelated",
-                  !.target = IF kind = "untrusted"
-                               THEN CHOOSE b \in BaseRefs \ TrustedBases : TRUE
-                               ELSE CHOOSE b \in TrustedBases : TRUE]
-    /\ audit' = NoAudit
-    /\ UNCHANGED permit
+RebuildOpenModeledDraft ==
+    \E a \in Actors :
+        /\ ratified \in ModeledProposals
+        /\ ~githubClosed
+        /\ a \in Directors
+        /\ state = "failed"
+        /\ failure = "gate"
+        /\ head # NoHead
+        /\ state' = "ratified"
+        /\ directedBy' = a
+        /\ failure' = "none"
+        /\ stops' = 0
+        /\ rebuiltAfter' = failure
+        /\ ResetPR
+        /\ UNCHANGED <<open, proposal, amends, base, ratified, ratifiedBase>>
+        /\ draftOrigin' = "none"
+        /\ githubClosed' = FALSE
+        /\ retryIntent' = "none"
+        /\ rebuildReceipt' = NoRebuildReceipt
 
-\* This is the trusted environment boundary: it delivers the amended Workflow's
-\* acceptance for this entire context, not just for the context-free tuple.
-\* The tuple table is a bounded overapproximation of possible core outputs.
-\* External Workflow acceptance is delivered for an exact request context.
-\* The finite relation is an abstract test fixture, not a local classifier.
-\* In particular, the protocol never manufactures acceptance from a branch name.
-ReceiveWorkflowStep(t, a, authenticated) ==
-    /\ permit = NoPermit
-    /\ t \in WorkflowSteps
-    /\ t[1] = follow.core
-    /\ IF t[2] \in {"retry", "resume"}
-          THEN a \in Actors
-          ELSE a = NoActor /\ ~authenticated
-    /\ permit' = [transition |-> t, context |-> FollowContext(a, authenticated)]
-    /\ audit' = NoAudit
-    /\ UNCHANGED follow
+CloseTurnsWatchIntoRebuild ==
+    /\ state \in {"pr_open", "failed"}
+    /\ draftOrigin # "none"
+    /\ ~githubClosed
+    /\ retryIntent = "watch"
+    /\ githubClosed' = TRUE
+    /\ retryIntent' = "rebuild"
+    /\ UNCHANGED <<state, open, proposal, amends, base, ratified, ratifiedBase,
+                   head, gate, prLock, scope, mergedBy, mergedHead, directedBy,
+                   stops, failure, rebuiltAfter, draftOrigin, rebuildReceipt>>
 
-DiscardWorkflowReceipt ==
-    /\ permit # NoPermit
-    /\ permit' = NoPermit
-    /\ audit' = NoAudit
-    /\ UNCHANGED follow
+ClosedWatchAnsweredAsOpen ==
+    /\ retryIntent = "watch"
+    /\ draftOrigin # "none"
+    /\ githubClosed
+    /\ state \in {"pr_open", "failed"}
+    /\ state' = "pr_open"
+    /\ retryIntent' = "none"
+    /\ failure' = "none"
+    /\ UNCHANGED <<open, proposal, amends, base, ratified, ratifiedBase,
+                   head, gate, prLock, scope, mergedBy, mergedHead, directedBy,
+                   stops, rebuiltAfter, draftOrigin, githubClosed, rebuildReceipt>>
 
-MatchingWorkflowReceipt ==
-    /\ permit # NoPermit
-    /\ audit = NoAudit
-    /\ permit.transition \in WorkflowSteps
-    /\ permit.transition[1] = follow.core
-    /\ permit.context = FollowContext(permit.context.actor, permit.context.authenticated)
-
-FollowupStepAuthority ==
-    /\ EligibleSource
-    /\ VerifiedAssociation
-    /\ IF permit.transition[2] = "open"
-          THEN ~FollowupActive
-          ELSE FollowupActive
-
-FollowupStepPolicy ==
-    LET t == permit.transition IN
-    /\ CoreRepairs(t[4]) \in 0..2
-    /\ (CorePhase(t[4]) = "closed" => CoreHold(t[4]))
-    /\ (CoreHold(t[1]) /\ ~CoreHold(t[4]) => t[2] = "resume")
-    /\ (t[2] \in {"retry", "resume"} =>
-           permit.context.actor \in Directors /\ permit.context.authenticated)
-    /\ (t[2] = "retry" =>
-           /\ CorePhase(t[1]) = "blocked"
-           /\ CoreAllowance(t[4]) # CoreAllowance(t[1])
-           /\ CoreRepairs(t[4]) = 0)
-    /\ (t[2] = "resume" => CorePhase(t[1]) = "closed" /\ follow.pr # NoPR)
-    /\ (CorePhase(t[4]) = "merged" =>
-           /\ t[2] = "merge"
-           /\ ~CoreHold(t[1])
-           /\ ~CoreHold(t[4])
-           /\ FollowupScopeOK
-           /\ FollowupChecksOK
-           /\ follow.target \in TrustedBases)
-
-\* Commit precisely the accepted before/after core state and effect outcome.
-\* Outcome names are opaque to protocol policy; a failed effect is not promoted
-\* to a successful merge, repair or resume by this adapter.
-RecordFollowupStep(t, nextPR, nextMergedHead) ==
-    /\ follow' = [follow EXCEPT !.core = t[4], !.pr = nextPR,
-                  !.mergedHead = nextMergedHead, !.outcome = t[3],
-                  !.resumed = @ \/ (t[2] = "resume" /\ CorePhase(t[4]) = "open")]
-    /\ audit' = [receipt |-> permit,
-                  request |-> FollowContext(permit.context.actor, permit.context.authenticated),
-                  beforePR |-> follow.pr, afterPR |-> nextPR,
-                  beforeCore |-> follow.core, afterCore |-> t[4],
-                  operation |-> t[2], outcome |-> t[3]]
-    /\ UNCHANGED permit
-
-ApplyFollowupStep ==
-    /\ MatchingWorkflowReceipt
-    /\ FollowupStepAuthority
-    /\ FollowupStepPolicy
-    /\ RecordFollowupStep(permit.transition,
-           IF permit.transition[2] = "open" THEN source.candidatePR ELSE follow.pr,
-           IF CorePhase(permit.transition[4]) = "merged" THEN follow.head ELSE follow.mergedHead)
-
-FollowupStep ==
-    /\ source # NoSource
-    /\ UNCHANGED <<ordinaryVars, sourceActor, source>>
-    /\ (\/ \E r \in {<<"pass", TRUE, TRUE>>, <<"skip", TRUE, TRUE>>,
-                      <<"fail", TRUE, TRUE>>, <<"pass", FALSE, TRUE>>,
-                      <<"skip", TRUE, FALSE>>} : ObserveFollowupCI(r)
-        \/ ObserveFollowupScope
-        \/ \E k \in {"narrow", "broad", "unrelated", "untrusted"} : PushFollowup(k)
-        \/ \E t \in WorkflowSteps, a \in Actors \cup {NoActor}, ok \in BOOLEAN :
-                ReceiveWorkflowStep(t, a, ok)
-        \/ DiscardWorkflowReceipt
-        \/ ApplyFollowupStep)
-
-Wait == UNCHANGED vars
-
-Next ==
-    \/ OrdinaryStep
-    \/ \E mode \in {"eligible", "non-owing", "not-plan", "forged-pr", "wrong-plan"} : ObserveSource(mode)
-    \/ FollowupStep
-    \/ Wait
-
-\* Counterexamples are local authorization mistakes, not alternate core policy.
-FollowupOpenUnmergedSource ==
-    /\ source # NoSource
-    /\ source.history.state # "merged"
-    /\ MatchingWorkflowReceipt
-    /\ permit.transition[2] = "open"
-    /\ VerifiedAssociation
-    /\ RecordFollowupStep(permit.transition, source.candidatePR, NoHead)
-    /\ UNCHANGED <<ordinaryVars, sourceActor, source>>
-
-FollowupOpenNonOwingSource ==
-    /\ source # NoSource
-    /\ source.history.state = "merged"
-    /\ ~source.owes
-    /\ MatchingWorkflowReceipt
-    /\ permit.transition[2] = "open"
-    /\ VerifiedAssociation
-    /\ RecordFollowupStep(permit.transition, source.candidatePR, NoHead)
-    /\ UNCHANGED <<ordinaryVars, sourceActor, source>>
-
-FollowupOpenForgedAssociation ==
-    /\ source # NoSource
-    /\ EligibleSource
-    /\ ~VerifiedAssociation
-    /\ MatchingWorkflowReceipt
-    /\ permit.transition[2] = "open"
-    /\ RecordFollowupStep(permit.transition, source.candidatePR, NoHead)
-    /\ UNCHANGED <<ordinaryVars, sourceActor, source>>
-
-FollowupMergeBroaderScope ==
-    /\ source # NoSource
-    /\ MatchingWorkflowReceipt
-    /\ FollowupStepAuthority
-    /\ permit.transition[2] = "merge"
-    /\ follow.scopeHead = follow.head
-    /\ ~(follow.paths \subseteq AllowedFollowupArtifacts)
-    /\ follow.ciHead = follow.head
-    /\ follow.decisions /\ follow.graph /\ follow.gate = "pass"
-    /\ follow.target \in TrustedBases
-    /\ RecordFollowupStep(permit.transition, follow.pr, follow.head)
-    /\ UNCHANGED <<ordinaryVars, sourceActor, source>>
-
-FollowupMergeStaleCI ==
-    /\ source # NoSource
-    /\ MatchingWorkflowReceipt
-    /\ FollowupStepAuthority
-    /\ permit.transition[2] = "merge"
-    /\ FollowupScopeOK
-    /\ follow.ciHead # follow.head
-    /\ follow.decisions /\ follow.graph /\ follow.gate \in {"pass", "skip"}
-    /\ follow.target \in TrustedBases
-    /\ RecordFollowupStep(permit.transition, follow.pr, follow.head)
-    /\ UNCHANGED <<ordinaryVars, sourceActor, source>>
-
-FollowupMergeOldHead ==
-    /\ source # NoSource
-    /\ MatchingWorkflowReceipt
-    /\ FollowupStepAuthority
-    /\ FollowupStepPolicy
-    /\ permit.transition[2] = "merge"
-    /\ follow.head = OtherHead
-    /\ RecordFollowupStep(permit.transition, follow.pr, FirstHead)
-    /\ UNCHANGED <<ordinaryVars, sourceActor, source>>
-
-FollowupRetryUnauthorized ==
-    /\ source # NoSource
-    /\ MatchingWorkflowReceipt
-    /\ FollowupStepAuthority
-    /\ permit.transition[2] \in {"retry", "resume"}
-    /\ ~(permit.context.actor \in Directors /\ permit.context.authenticated)
-    /\ RecordFollowupStep(permit.transition, follow.pr, follow.mergedHead)
-    /\ UNCHANGED <<ordinaryVars, sourceActor, source>>
-
-FollowupApplyStaleAcceptance ==
-    /\ source # NoSource
-    /\ permit # NoPermit
-    /\ permit.transition[2] = "merge"
-    /\ permit.transition[1] = follow.core
-    /\ permit.context.head # follow.head
-    /\ FollowupStepAuthority
-    /\ FollowupStepPolicy
-    /\ RecordFollowupStep(permit.transition, follow.pr, follow.head)
-    /\ UNCHANGED <<ordinaryVars, sourceActor, source>>
-
-FollowupMergeWithoutGraphCheck ==
-    /\ source # NoSource
-    /\ MatchingWorkflowReceipt
-    /\ FollowupStepAuthority
-    /\ permit.transition[2] = "merge"
-    /\ FollowupScopeOK
-    /\ follow.ciHead = follow.head
-    /\ follow.decisions /\ ~follow.graph /\ follow.gate = "skip"
-    /\ follow.target \in TrustedBases
-    /\ RecordFollowupStep(permit.transition, follow.pr, follow.head)
-    /\ UNCHANGED <<ordinaryVars, sourceActor, source>>
-
-FollowupResumeReplacesPR ==
-    /\ source # NoSource
-    /\ MatchingWorkflowReceipt
-    /\ FollowupStepAuthority
-    /\ FollowupStepPolicy
-    /\ permit.transition[2] = "resume"
-    /\ \E pr \in PullRequests \ {SourcePR, follow.pr} :
-           RecordFollowupStep(permit.transition, pr, follow.mergedHead)
-    /\ UNCHANGED <<ordinaryVars, sourceActor, source>>
-
-FollowupChangesEffectOutcome ==
-    /\ source # NoSource
-    /\ MatchingWorkflowReceipt
-    /\ FollowupStepAuthority
-    /\ FollowupStepPolicy
-    /\ permit.transition[2] = "effect"
-    /\ \E outcome \in CoreOutcomes \ {permit.transition[3]} :
-           RecordFollowupStep(<<permit.transition[1], permit.transition[2], outcome, permit.transition[4]>>,
-                              follow.pr, follow.mergedHead)
-    /\ UNCHANGED <<ordinaryVars, sourceActor, source>>
+OpenRetryCountsAsRebuild ==
+    \E a \in Actors :
+        /\ a \in Directors
+        /\ draftOrigin # "none"
+        /\ ~githubClosed
+        /\ state \in {"pr_open", "failed"}
+        /\ retryIntent \in {"none", "again"}
+        /\ directedBy' = a
+        /\ retryIntent' = "rebuild"
+        /\ UNCHANGED <<state, open, proposal, amends, base, ratified, ratifiedBase,
+                       head, gate, prLock, scope, mergedBy, mergedHead,
+                       stops, failure, rebuiltAfter, draftOrigin, githubClosed,
+                       rebuildReceipt>>
 
 Spec == Init /\ [][Next]_vars
+
 ====
