@@ -35,14 +35,20 @@ func logBufferExplorer(t *testing.T) string {
 }
 
 // logBufferVariants are the log buffer's explorer as other files hold it:
-// split across files, with its bounds apart and MaxLines in a file of its
-// own, and declared as function values, alone or grouped.
-func logBufferVariants(t *testing.T) (split map[string]string, values, grouped string) {
+// split across two files, each holding some of its bounds; split with its
+// bounds apart from it, in files that declare no part of the explorer; and
+// declared as function values, alone or grouped.
+func logBufferVariants(t *testing.T) (split, apart map[string]string, values, grouped string) {
 	t.Helper()
 	src := logBufferExplorer(t)
+	steps := strings.Replace(strings.Replace(src, logBufferBounds, "", 1), logBufferInit, "", 1)
 	split = map[string]string{
+		"initial.go": "package logbuffer\n\n// The bounds TLC checks within, but MaxLines.\nconst (\n\tProducers = 2\n\tCapacity  = 2\n)\n\n" + logBufferInit + "\n",
+		"steps.go":   strings.Replace(strings.Replace(src, logBufferBounds, "const MaxLines = 2\n", 1), logBufferInit, "", 1),
+	}
+	apart = map[string]string{
 		"initial.go": "package logbuffer\n\n" + logBufferInit + "\n",
-		"steps.go":   strings.Replace(strings.Replace(src, logBufferBounds, "", 1), logBufferInit, "", 1),
+		"steps.go":   steps,
 		"bounds.go":  "package logbuffer\n\n// The bounds TLC checks within, but MaxLines.\nconst (\n\tProducers = 2\n\tCapacity  = 2\n)\n",
 		"lines.go":   "package logbuffer\n\nconst MaxLines = 2\n",
 	}
@@ -56,7 +62,7 @@ func logBufferVariants(t *testing.T) (split map[string]string, values, grouped s
 		t.Fatal("the log buffer's explorer no longer ends with Successors")
 	}
 	grouped += ")\n"
-	return split, values, grouped
+	return split, apart, values, grouped
 }
 
 // logBufferPackage is the log buffer's code package, as its copy in testdata
@@ -85,12 +91,14 @@ func logBufferPackage(t *testing.T, files map[string]string) string {
 // The review and the check one size larger find a Go explorer the same
 // way: the files that declare Init, Try or Successors, as functions or as
 // package-level function values, whatever they're named. A method, a test
-// file and a comment declare nothing, and a file that doesn't parse is an
-// error, never a missing explorer (#933, #960).
+// file, a comment and a file the build leaves out declare nothing, and a
+// file the build takes that doesn't parse is an error, never a missing
+// explorer (#933, #960).
 func TestFindGoExplorer960(t *testing.T) {
 	src := logBufferExplorer(t)
-	split, values, grouped := logBufferVariants(t)
+	split, apart, values, grouped := logBufferVariants(t)
 	tryValue := "package logbuffer\n\nvar Try = func(s State, tried func(string, []any, State)) {}\n"
+	explorer := GoExplorer{Files: []string{"explore.go"}, Init: true, Successors: true}
 	for _, tc := range []struct {
 		name  string
 		files map[string]string
@@ -99,6 +107,7 @@ func TestFindGoExplorer960(t *testing.T) {
 		{"explore.go", map[string]string{"explore.go": src}, GoExplorer{Files: []string{"explore.go"}, Init: true, Successors: true}},
 		{"renamed", map[string]string{"environment.go": src}, GoExplorer{Files: []string{"environment.go"}, Init: true, Successors: true}},
 		{"split", split, GoExplorer{Files: []string{"initial.go", "steps.go"}, Init: true, Successors: true}},
+		{"split, its bounds apart", apart, GoExplorer{Files: []string{"initial.go", "steps.go"}, Init: true, Successors: true}},
 		{"function values", map[string]string{"environment.go": values}, GoExplorer{Files: []string{"environment.go"}, Init: true, Successors: true}},
 		{"grouped function values", map[string]string{"environment.go": grouped}, GoExplorer{Files: []string{"environment.go"}, Init: true, Successors: true}},
 		{"Try as a function value", map[string]string{"initial.go": "package logbuffer\n\n" + logBufferInit + "\n", "try.go": tryValue}, GoExplorer{Files: []string{"initial.go", "try.go"}, Init: true, Try: true}},
@@ -108,6 +117,14 @@ func TestFindGoExplorer960(t *testing.T) {
 			"notes.go":        "package logbuffer\n\n// func Init() State { return State{} }\n// func Try(s State) {}\n",
 			"explore_test.go": "package logbuffer\n\nfunc Init() State { return State{} }\nfunc Try(s State, tried func(string, []any, State)) {}\n",
 		}, GoExplorer{}},
+		// The sandbox builds for Linux without cgo, and Go leaves out of the
+		// package what its build constraints exclude, so the explorer is
+		// what's left (#960).
+		{"a generator the build ignores", map[string]string{"explore.go": src, "gen.go": "//go:build ignore\n\npackage main\n\nfunc Init() {}\n\nfunc main() {}\n"}, explorer},
+		{"a template the build ignores, which doesn't parse", map[string]string{"explore.go": src, "gen_tmpl.go": "//go:build ignore\n\npackage logbuffer\n\nfunc {{.Name}}() {}\n"}, explorer},
+		{"a file for another system", map[string]string{"explore.go": src, "steps_windows.go": tryValue}, explorer},
+		{"a file that needs cgo", map[string]string{"explore.go": src, "native.go": "package logbuffer\n\nimport \"C\"\n\nvar Try = func(s State, tried func(string, []any, State)) {}\n"}, explorer},
+		{"a file of another package", map[string]string{"explore.go": src, "other.go": "package other\n\nfunc Try() {}\n"}, explorer},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := FindGoExplorer(logBufferPackage(t, tc.files))

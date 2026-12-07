@@ -135,11 +135,13 @@ func environmentLarger(bounds map[string]string, parameters []string) map[string
 const noNextSize = "no bound has a next size: one size larger needs a number, or a set of numbered model values such as {p1, p2}"
 
 // goLarger is a Go package's explorer one size larger: the files that
-// declare its bounds' constants, by their names in the package, rewritten.
-// The explorer and its bounds are found by what the package declares,
-// whatever its files are named (#960): Init with Try or Successors, and for
-// each bound with a next size, a constant named after it, declared once in
-// the package, with its value written as a number. reason says why the gate
+// declare its bounds, by their names in the package, rewritten. The explorer
+// is found by what the package declares, whatever its files are named
+// (#960): Init with Try or Successors. Its bounds are its own: for each bound
+// with a next size, a constant or package-level variable named after it,
+// declared once in the explorer's files, with its value written as a number.
+// One of the same name elsewhere in the package is the code's, which the
+// explorer may never read, so it's never rewritten. reason says why the gate
 // can't make the explorer one size larger, when it can't, on one line a
 // receipt can carry.
 func goLarger(dir string, sizes map[string]int) (rewritten map[string][]byte, reason string) {
@@ -155,27 +157,29 @@ func goLarger(dir string, sizes map[string]int) (rewritten map[string][]byte, re
 		}
 		return nil, cant + "the code package can't be read"
 	}
-	if !explorerIn(files).Whole() {
+	explorer := explorerIn(files)
+	if !explorer.Whole() {
 		return nil, cant + "the code package declares no explorer, Init with Try or Successors"
 	}
-	consts := goBoundConsts(files, sizes)
+	own := slices.DeleteFunc(slices.Clone(files), func(f goSource) bool { return !slices.Contains(explorer.Files, f.name) })
+	bounds := goBounds(own, sizes)
 	names := slices.Sorted(maps.Keys(sizes))
 	var problems []string
 	for _, name := range names {
-		found := consts[name]
+		found := bounds[name]
 		switch {
 		case len(found) == 0:
-			problems = append(problems, "the code package declares no constant named "+name)
+			problems = append(problems, "the explorer's files declare no constant or variable named "+name)
 		case len(found) > 1:
-			problems = append(problems, fmt.Sprintf("the code package declares %s %d times", name, len(found)))
+			problems = append(problems, fmt.Sprintf("the explorer's files declare %s %d times", name, len(found)))
 		case found[0].local:
-			problems = append(problems, "the code package declares "+name+" only inside a function")
+			problems = append(problems, "the explorer's files declare "+name+" only inside a function")
 		case found[0].value == nil:
 			problems = append(problems, name+"'s value isn't a number written out")
-		case gobra.HasHeader(string(files[found[0].file].src)):
+		case gobra.HasHeader(string(own[found[0].file].src)):
 			// Gobra proved the file as it's written. Rewritten, it would be
-			// other code than the proof's, and the code holds no bound.
-			problems = append(problems, fmt.Sprintf("%s is declared in %s, a file Gobra verifies, which the gate never rewrites (D-0068)", name, files[found[0].file].name))
+			// other code than the proof's.
+			problems = append(problems, fmt.Sprintf("%s is declared in %s, a file Gobra verifies, which the gate never rewrites (D-0068)", name, own[found[0].file].name))
 		}
 	}
 	if len(problems) > 0 {
@@ -187,8 +191,8 @@ func goLarger(dir string, sizes map[string]int) (rewritten map[string][]byte, re
 	}
 	edits := map[int][]edit{}
 	for _, name := range names {
-		c := consts[name][0]
-		f := files[c.file]
+		c := bounds[name][0]
+		f := own[c.file]
 		edits[c.file] = append(edits[c.file], edit{f.fset.Position(c.value.Pos()).Offset, f.fset.Position(c.value.End()).Offset, strconv.Itoa(sizes[name])})
 	}
 	rewritten = map[string][]byte{}
@@ -196,29 +200,29 @@ func goLarger(dir string, sizes map[string]int) (rewritten map[string][]byte, re
 		// From the end of the file back, so each edit leaves the ones before
 		// it where they were.
 		slices.SortFunc(es, func(a, b edit) int { return b.start - a.start })
-		src := files[i].src
+		src := own[i].src
 		for _, e := range es {
 			src = slices.Concat(src[:e.start], []byte(e.value), src[e.end:])
 		}
-		rewritten[files[i].name] = src
+		rewritten[own[i].name] = src
 	}
 	return rewritten, ""
 }
 
-// goConst is a constant named after a bound: the file that declares it,
-// whether it's declared inside a function, and the number its value is
-// written as, if it's written as one.
-type goConst struct {
+// goBound is a constant or variable named after a bound: the file that
+// declares it, whether it's declared inside a function, and the number its
+// value is written as, if it's written as one.
+type goBound struct {
 	file  int
 	local bool
 	value *ast.BasicLit
 }
 
-// goBoundConsts finds every constant named after a bound in a package's
-// files, a function's own included: one there would hide the package's from
-// the code around it.
-func goBoundConsts(files []goSource, sizes map[string]int) map[string][]goConst {
-	found := map[string][]goConst{}
+// goBounds finds every constant and variable named after a bound in an
+// explorer's files, a function's own included: one there would hide the
+// package-level one from the code around it.
+func goBounds(files []goSource, sizes map[string]int) map[string][]goBound {
+	found := map[string][]goBound{}
 	for i, f := range files {
 		top := map[ast.Decl]bool{}
 		for _, d := range f.file.Decls {
@@ -226,7 +230,7 @@ func goBoundConsts(files []goSource, sizes map[string]int) map[string][]goConst 
 		}
 		ast.Inspect(f.file, func(n ast.Node) bool {
 			g, ok := n.(*ast.GenDecl)
-			if !ok || g.Tok != token.CONST {
+			if !ok || g.Tok != token.CONST && g.Tok != token.VAR {
 				return true
 			}
 			for _, spec := range g.Specs {
@@ -238,7 +242,7 @@ func goBoundConsts(files []goSource, sizes map[string]int) map[string][]goConst 
 					if _, bound := sizes[name.Name]; !bound {
 						continue
 					}
-					c := goConst{file: i, local: !top[g]}
+					c := goBound{file: i, local: !top[g]}
 					if j < len(v.Values) {
 						if lit, ok := v.Values[j].(*ast.BasicLit); ok && lit.Kind == token.INT {
 							c.value = lit
@@ -288,6 +292,13 @@ func largerExplorer(src []byte, sizes map[string]int) []byte {
 	return src
 }
 
+// largerRefused is why the gate can't make a Go explorer one size larger in
+// the sandbox's copy of its package. It's a check not claimed, with this
+// reason, never a gate that fails to finish.
+type largerRefused struct{ reason string }
+
+func (e *largerRefused) Error() string { return e.reason }
+
 // agreementOnly runs just the agreement step, in the same sandbox.
 const agreementOnly = `exec 2>&1
 cd /src
@@ -319,12 +330,14 @@ func (g Go) exploreLarger(ctx context.Context, projectDir, pkg string, sizes map
 	}
 	// The explorer is made larger in the copy, which is what the sandbox
 	// builds, by the same rule that chose to run the check. With no bound
-	// to make larger, the copy is explored as it is.
+	// to make larger, the copy is explored as it is. Git's selection of the
+	// files can leave out one the package on disk has, and then the copy
+	// may refuse what the package allowed: the check isn't claimed (#960).
 	if len(sizes) > 0 {
 		copied := filepath.Join(src, rel)
 		rewritten, reason := goLarger(copied, sizes)
 		if reason != "" {
-			return Exploration{}, errors.New("in the sandbox's copy, " + reason)
+			return Exploration{}, &largerRefused{"in the sandbox's copy, " + reason}
 		}
 		for name, b := range rewritten {
 			if err := os.WriteFile(filepath.Join(copied, name), b, 0o644); err != nil {

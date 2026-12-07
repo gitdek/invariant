@@ -3,11 +3,13 @@ package verify
 import (
 	"errors"
 	"go/ast"
+	"go/build"
 	"go/parser"
 	"go/token"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -16,7 +18,8 @@ import (
 // Successors, as functions or as package-level function values, such as
 // var Init = func() State {...}. The gate's harness only calls them, so an
 // explorer explores wherever it's declared, and the driver's review and the
-// check one size larger find it the same way (#933, #960).
+// check one size larger find it the same way (#933, #960). A file the
+// sandbox's build leaves out declares nothing.
 type GoExplorer struct {
 	// Files are the package's files that declare Init, Try or Successors,
 	// by name, in name order.
@@ -63,8 +66,20 @@ func (e *goSourceError) Error() string {
 
 func (e *goSourceError) Unwrap() error { return e.err }
 
-// readGoPackage reads and parses every non-test Go file in dir, in name
-// order. Each must be a regular file.
+// sandboxBuild is the build the gate's sandbox runs a Go package with:
+// Linux, on this machine's architecture, with cgo off (CGO_ENABLED=0).
+var sandboxBuild = func() build.Context {
+	c := build.Default
+	c.GOOS, c.GOARCH, c.CgoEnabled, c.BuildTags = "linux", runtime.GOARCH, false, nil
+	return c
+}()
+
+// readGoPackage reads and parses the non-test Go files in dir that the
+// sandbox's build takes, in name order. Each must be a regular file. What
+// the build leaves out isn't the package's: a file its name or its build
+// constraints exclude, such as a //go:build ignore generator, one that needs
+// cgo, and one that declares another package than the first file the build
+// takes (#960).
 func readGoPackage(dir string) ([]goSource, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -79,6 +94,13 @@ func readGoPackage(dir string) ([]goSource, error) {
 		if !entry.Type().IsRegular() {
 			return nil, &goSourceError{name + " isn't a regular file", nil}
 		}
+		match, err := sandboxBuild.MatchFile(dir, name)
+		if err != nil {
+			return nil, &goSourceError{name + " doesn't parse", withoutPath(err)}
+		}
+		if !match {
+			continue
+		}
 		src, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil {
 			return nil, &goSourceError{name + " can't be read", withoutPath(err)}
@@ -88,9 +110,23 @@ func readGoPackage(dir string) ([]goSource, error) {
 		if err != nil {
 			return nil, &goSourceError{name + " doesn't parse", err}
 		}
+		if importsC(file) || len(files) > 0 && file.Name.Name != files[0].file.Name.Name {
+			continue
+		}
 		files = append(files, goSource{name: name, src: src, fset: fset, file: file})
 	}
 	return files, nil
+}
+
+// importsC says whether a Go file uses cgo, which the sandbox's build leaves
+// out.
+func importsC(file *ast.File) bool {
+	for _, imp := range file.Imports {
+		if imp.Path.Value == `"C"` {
+			return true
+		}
+	}
+	return false
 }
 
 // withoutPath is a file system error without the path it names.

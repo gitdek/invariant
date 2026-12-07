@@ -1,7 +1,10 @@
 package verify
 
 import (
+	"context"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -11,13 +14,16 @@ import (
 )
 
 // The check one size larger finds a Go explorer by what its package
-// declares, and each bound's constant wherever the package declares it, and
-// writes each one size larger where it's written. explore.go comes out as it
-// did before, and so does the same file under another name (#960).
+// declares, and each bound's constant or variable in the explorer's own
+// files, and writes each one size larger where it's written. explore.go
+// comes out as it did before, and so does the same file under another name
+// (#960). What the build leaves out isn't the explorer's, and a declaration
+// outside the explorer's files is none of its business.
 func TestGoLargerFindsTheExplorerAndItsBounds960(t *testing.T) {
 	src := logBufferExplorer(t)
 	larger := string(largerExplorer([]byte(src), logBufferLarger))
-	split, values, grouped := logBufferVariants(t)
+	split, _, values, grouped := logBufferVariants(t)
+	varBounds := "var (\n\tProducers = 2\n\tCapacity  = 2\n\tMaxLines  = 2\n)\n"
 	for _, tc := range []struct {
 		name  string
 		files map[string]string
@@ -26,9 +32,9 @@ func TestGoLargerFindsTheExplorerAndItsBounds960(t *testing.T) {
 	}{
 		{name: "explore.go", files: map[string]string{"explore.go": src}, want: map[string]string{"explore.go": larger}},
 		{name: "renamed", files: map[string]string{"environment.go": src}, want: map[string]string{"environment.go": larger}},
-		{name: "split across files, its bounds apart", files: split, want: map[string]string{
-			"bounds.go": "package logbuffer\n\n// The bounds TLC checks within, but MaxLines.\nconst (\n\tProducers = 3\n\tCapacity  = 3\n)\n",
-			"lines.go":  "package logbuffer\n\nconst MaxLines = 3\n",
+		{name: "split across files, each holding some of its bounds", files: split, want: map[string]string{
+			"initial.go": strings.Replace(strings.Replace(split["initial.go"], "\tProducers = 2\n", "\tProducers = 3\n", 1), "\tCapacity  = 2\n", "\tCapacity  = 3\n", 1),
+			"steps.go":   strings.Replace(split["steps.go"], "const MaxLines = 2\n", "const MaxLines = 3\n", 1),
 		}},
 		{name: "function values", files: map[string]string{"environment.go": values}, want: map[string]string{"environment.go": string(largerExplorer([]byte(values), logBufferLarger))}},
 		{name: "grouped function values", files: map[string]string{"environment.go": grouped}, want: map[string]string{"environment.go": string(largerExplorer([]byte(grouped), logBufferLarger))}},
@@ -36,6 +42,40 @@ func TestGoLargerFindsTheExplorerAndItsBounds960(t *testing.T) {
 			name:  "typed, and several to a line",
 			files: map[string]string{"explore.go": strings.Replace(src, logBufferBounds, "const Producers, Capacity int = 2, 2\n\nconst MaxLines = 0x2\n", 1)},
 			want:  map[string]string{"explore.go": strings.Replace(src, logBufferBounds, "const Producers, Capacity int = 3, 3\n\nconst MaxLines = 3\n", 1)},
+		},
+		{
+			// main's line pattern took bounds in a var block too.
+			name:  "bounds in a var block",
+			files: map[string]string{"explore.go": strings.Replace(src, logBufferBounds, varBounds, 1)},
+			want:  map[string]string{"explore.go": strings.Replace(src, logBufferBounds, strings.ReplaceAll(varBounds, "= 2", "= 3"), 1)},
+		},
+		{
+			name:  "a typed variable beside constants",
+			files: map[string]string{"explore.go": strings.Replace(src, "\tMaxLines  = 2\n)\n", ")\n\nvar MaxLines int = 2\n", 1)},
+			want:  map[string]string{"explore.go": strings.Replace(larger, "\tMaxLines  = 3\n)\n", ")\n\nvar MaxLines int = 3\n", 1)},
+		},
+		{
+			// The code's own constant, in a function outside the explorer,
+			// leaves the explorer's alone, as it did when only explore.go was
+			// read.
+			name:  "a constant of the same name in a function outside the explorer",
+			files: map[string]string{"explore.go": src, "shadow.go": "package logbuffer\n\nfunc limit() int {\n\tconst Capacity = 5\n\treturn Capacity\n}\n"},
+			want:  map[string]string{"explore.go": larger},
+		},
+		{
+			name:  "a generator the build ignores, with an Init and a bound of its own",
+			files: map[string]string{"explore.go": src, "gen.go": "//go:build ignore\n\npackage main\n\nconst MaxLines = 2\n\nfunc Init() {}\n\nfunc main() {}\n"},
+			want:  map[string]string{"explore.go": larger},
+		},
+		{
+			name:  "a template the build ignores, which doesn't parse",
+			files: map[string]string{"explore.go": src, "gen_tmpl.go": "//go:build ignore\n\npackage logbuffer\n\nconst MaxLines = {{.Lines}}\n"},
+			want:  map[string]string{"explore.go": larger},
+		},
+		{
+			name:  "a bound's twin in a file for another system",
+			files: map[string]string{"explore.go": src, "limits_windows.go": "package logbuffer\n\nconst MaxLines = 2\n\nvar Init = func() State { return State{} }\n"},
+			want:  map[string]string{"explore.go": larger},
 		},
 		{
 			// With no file marked for Gobra, Gobra reads every file, the
@@ -117,15 +157,50 @@ func TestGoLargerFindsTheExampleRenamed960(t *testing.T) {
 	}
 }
 
+// The gate decides on the package on disk, and the sandbox builds git's
+// selection of it. A file git ignores can hold what the package needed, and
+// then the copy refuses with a reason of its own, which the gate takes as a
+// check not claimed rather than a failure to finish (#960).
+func TestTheSandboxsCopyRefusesWhatGitLeavesOut960(t *testing.T) {
+	src := logBufferExplorer(t)
+	dir := logBufferPackage(t, map[string]string{
+		"explore.go":  strings.ReplaceAll(src, "MaxLines", "LinesEach"),
+		"zz_local.go": "package logbuffer\n\nconst MaxLines = 2\n\nvar Try = func(s State, tried func(string, []any, State)) {}\n",
+	})
+	root := filepath.Dir(dir)
+	for name, text := range map[string]string{"go.mod": "module example.com/logbuffer\n\ngo 1.27\n", ".gitignore": "logbuffer/zz_local.go\n"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out, err := exec.Command("git", "-C", root, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	if _, reason := goLarger(dir, logBufferLarger); reason != "" {
+		t.Fatalf("on disk, the explorer can't be made larger: %s", reason)
+	}
+	_, err := Go{GoImage: "never-pulled"}.exploreLarger(context.Background(), root, dir, logBufferLarger)
+	var refused *largerRefused
+	const want = "in the sandbox's copy, the explorer can't be made one size larger: the explorer's files declare no constant or variable named MaxLines"
+	if !errors.As(err, &refused) || refused.reason != want {
+		t.Fatalf("exploreLarger = %v; want the refusal %q", err, want)
+	}
+}
+
 // When the gate can't make a Go explorer one size larger, it says why, on
 // one line a receipt can carry, naming files as the package names them and
-// never where the package is (#960). A bound's constant in a file marked for
-// Gobra is the code's, and Gobra proved that file as it's written, so the
-// gate never rewrites it to check a larger size (D-0068).
+// never where the package is (#960). A bound is the explorer's own, so a
+// constant of the same name elsewhere in the package, or in a file the build
+// leaves out, isn't it: rewriting one the explorer never reads would fail
+// correct code. A bound in an explorer's file marked for Gobra is code Gobra
+// proved as it's written, so the gate never rewrites it to check a larger
+// size (D-0068).
 func TestGoLargerSaysWhyItCant960(t *testing.T) {
 	src := logBufferExplorer(t)
 	const cant = "the explorer can't be made one size larger: "
 	withoutMaxLines := strings.Replace(src, "\tMaxLines  = 2\n", "", 1)
+	_, apart, _, _ := logBufferVariants(t)
+	none := func(name string) string { return "the explorer's files declare no constant or variable named " + name }
 	for _, tc := range []struct {
 		name  string
 		files map[string]string
@@ -136,22 +211,60 @@ func TestGoLargerSaysWhyItCant960(t *testing.T) {
 		{
 			name:  "a bound with no constant",
 			files: map[string]string{"explore.go": strings.ReplaceAll(src, "MaxLines", "MaxWrites")},
-			want:  cant + "the code package declares no constant named MaxLines",
+			want:  cant + none("MaxLines"),
 		},
 		{
 			name:  "two bounds with none",
 			files: map[string]string{"explore.go": strings.ReplaceAll(strings.ReplaceAll(src, "MaxLines", "MaxWrites"), "Producers", "Writers")},
-			want:  cant + "the code package declares no constant named MaxLines; the code package declares no constant named Producers",
+			want:  cant + none("MaxLines") + "; " + none("Producers"),
 		},
 		{
-			name:  "a bound declared twice",
-			files: map[string]string{"explore.go": src, "shadow.go": "package logbuffer\n\nfunc limit() int {\n\tconst Capacity = 5\n\treturn Capacity\n}\n"},
-			want:  cant + "the code package declares Capacity 2 times",
+			name:  "bounds apart from the explorer",
+			files: apart,
+			want:  cant + none("Capacity") + "; " + none("MaxLines") + "; " + none("Producers"),
 		},
 		{
-			name:  "a bound declared only inside a function",
-			files: map[string]string{"explore.go": withoutMaxLines, "lines.go": "package logbuffer\n\nfunc lines() int {\n\tconst MaxLines = 2\n\treturn MaxLines\n}\n"},
-			want:  cant + "the code package declares MaxLines only inside a function",
+			// The review's first case: the code's production constant takes
+			// the model's name, so the explorer names its size another way.
+			name: "a production constant outside the explorer",
+			files: map[string]string{
+				"explore.go": strings.ReplaceAll(src, "Capacity", "BufferSize"),
+				"config.go":  "package logbuffer\n\n// Capacity is the production buffer's size.\nconst Capacity = 1024\n",
+			},
+			want: cant + none("Capacity"),
+		},
+		{
+			// The review's second: the only MaxLines is in a generator the
+			// build ignores.
+			name: "a bound only in a generator the build ignores",
+			files: map[string]string{
+				"explore.go": strings.ReplaceAll(src, "MaxLines", "LinesEach"),
+				"gen.go":     "//go:build ignore\n\npackage main\n\n// MaxLines is what the generator writes.\nconst MaxLines = 2\n\nfunc main() {}\n",
+			},
+			want: cant + none("MaxLines"),
+		},
+		{
+			name: "a bound only in an ignored generator that declares an Init",
+			files: map[string]string{
+				"explore.go": strings.ReplaceAll(src, "MaxLines", "LinesEach"),
+				"gen.go":     "//go:build ignore\n\npackage main\n\nconst MaxLines = 2\n\nfunc Init() {}\n\nfunc main() {}\n",
+			},
+			want: cant + none("MaxLines"),
+		},
+		{
+			name:  "a bound declared twice in the explorer",
+			files: map[string]string{"explore.go": src + "\nfunc limit() int {\n\tconst Capacity = 5\n\treturn Capacity\n}\n"},
+			want:  cant + "the explorer's files declare Capacity 2 times",
+		},
+		{
+			name:  "a bound the explorer declares again as a local variable",
+			files: map[string]string{"explore.go": src + "\nfunc limit() int {\n\tvar Capacity = 5\n\treturn Capacity\n}\n"},
+			want:  cant + "the explorer's files declare Capacity 2 times",
+		},
+		{
+			name:  "a bound the explorer declares only inside a function",
+			files: map[string]string{"explore.go": withoutMaxLines + "\nfunc lines() int {\n\tconst MaxLines = 2\n\treturn MaxLines\n}\n"},
+			want:  cant + "the explorer's files declare MaxLines only inside a function",
 		},
 		{
 			name:  "a bound that isn't a number written out",
@@ -164,12 +277,20 @@ func TestGoLargerSaysWhyItCant960(t *testing.T) {
 			want:  cant + "Capacity's value isn't a number written out",
 		},
 		{
-			name:  "a bound in the code Gobra verifies",
+			name: "a bound in an explorer's file Gobra verifies",
+			files: map[string]string{
+				"initial.go": "// +gobra\n\npackage logbuffer\n\nconst MaxLines = 2\n\n" + logBufferInit + "\n",
+				"steps.go":   strings.Replace(withoutMaxLines, logBufferInit, "", 1),
+			},
+			want: cant + "MaxLines is declared in initial.go, a file Gobra verifies, which the gate never rewrites (D-0068)",
+		},
+		{
+			name:  "a bound in the code Gobra verifies, outside the explorer",
 			files: map[string]string{"explore.go": withoutMaxLines},
 			edit: func(t *testing.T, dir string) {
 				appendFile(t, filepath.Join(dir, "logbuffer.go"), "\nconst MaxLines = 2\n")
 			},
-			want: cant + "MaxLines is declared in logbuffer.go, a file Gobra verifies, which the gate never rewrites (D-0068)",
+			want: cant + none("MaxLines"),
 		},
 		{
 			name:  "no explorer",
@@ -184,6 +305,11 @@ func TestGoLargerSaysWhyItCant960(t *testing.T) {
 		{
 			name:  "a file that doesn't parse",
 			files: map[string]string{"explore.go": src, "broken.go": "package logbuffer\n\nfunc {\n"},
+			want:  cant + "broken.go doesn't parse",
+		},
+		{
+			name:  "a file whose build constraint doesn't parse",
+			files: map[string]string{"explore.go": src, "broken.go": "//go:build linux &&\n\npackage logbuffer\n"},
 			want:  cant + "broken.go doesn't parse",
 		},
 		{
