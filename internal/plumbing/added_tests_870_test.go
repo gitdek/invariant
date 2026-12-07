@@ -56,7 +56,7 @@ func TestConfiguredGoJudgesWithoutAddedTestFiles870(t *testing.T) {
 			t.Fatalf("a helper only an added file declares passed the pinned test:\n%s", r.Summary())
 		}
 		got := result515(t, r, f.plan.Tests[0])
-		for _, want := range []string{"nested/zz_regression_test.go", "without the Go test files the build added", "undefined: render"} {
+		for _, want := range []string{added, "without the Go test files the build added", "undefined: render"} {
 			if got.Status != "failed" || !strings.Contains(got.Reason, want) {
 				t.Fatalf("want the pinned test failed, saying %q: %+v\n%s", want, got, r.Summary())
 			}
@@ -89,7 +89,7 @@ func TestConfiguredGoJudgesWithoutAddedTestFiles870(t *testing.T) {
 			t.Fatalf("the part's tests passed:\n%s", r.Summary())
 		}
 		said := strings.Join(r.Problems, "\n") + "\n" + r.Output
-		for _, want := range append([]string{"other/zz_regression_test.go", "without the Go test files the build added"}, wants...) {
+		for _, want := range append([]string{"the tests of api/other", "api/other/zz_regression_test.go", "without the Go test files the build added"}, wants...) {
 			if !strings.Contains(said, want) {
 				t.Fatalf("the check doesn't say %q:\n%s\n%s", want, r.Summary(), r.Output)
 			}

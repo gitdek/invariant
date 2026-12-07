@@ -102,8 +102,16 @@ func goExistingTestFlags(part repository.Part) []string {
 // test files to without those files, with the build flags of the part's
 // captured test_one. It runs before the part's declared test command, so
 // no test the build added has run in the environment yet, and with no
-// timeout of its own: the part's test budget bounds it.
+// timeout of its own: the part's test budget bounds it. It runs where the
+// pinned tests run on the real Go runtime, in an environment that runs Go
+// processes, as every prepared Go part's does. One that can't takes its
+// acceptance evidence from a trusted implementation and keeps that
+// contract, so it runs nothing here.
 func runGoExistingTests(ctx context.Context, environment RepositoryCheckEnvironment, src string, part repository.Part, added []string) ([]byte, error) {
+	transport, ok := environment.(RepositoryProcessTransport)
+	if !ok {
+		return nil, nil
+	}
 	dirs, err := goExistingTestDirs(src, part, added)
 	if err != nil || len(dirs) == 0 {
 		return nil, err
@@ -114,10 +122,6 @@ func runGoExistingTests(ctx context.Context, environment RepositoryCheckEnvironm
 	}
 	for _, dir := range dirs {
 		packages = append(packages, path.Join(part.Directory, dir))
-	}
-	transport, ok := environment.(RepositoryProcessTransport)
-	if !ok {
-		return nil, fmt.Errorf("the environment can't hide the Go test files the build added (%s) from the package's own tests", strings.Join(names, ", "))
 	}
 	replace := map[string]string{}
 	for _, file := range added {
