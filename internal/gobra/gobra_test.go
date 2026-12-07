@@ -1,6 +1,7 @@
 package gobra
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -154,4 +155,105 @@ func TestParseRunKeepsEveryTimeoutMessage(t *testing.T) {
 			}
 		}
 	}
+}
+
+func optionRefused(file string, line int) string {
+	return fmt.Sprintf("%s:%d: refused before Gobra runs: ##( passes options to Gobra, which can switch its checks off, so the gate refuses it anywhere in a file Gobra reads", file, line)
+}
+
+// The pinned Gobra adds every ##(…) on a line of a file it reads to its own
+// options, so the gate refuses the mark anywhere in such a file: in code, a
+// comment or a string, with an error for each line that holds it (#974).
+// With a space, it's no mark, and Gobra reads no options from it.
+func TestInFileOptionsAreRefusedWhereverTheyAre(t *testing.T) {
+	for _, tc := range []struct {
+		name, src string
+		want      []string
+	}{
+		{"line comment", "// +gobra\n// ##(--disablePureFunctsTerminationRequirement)\n\npackage p\n", []string{optionRefused("p.go", 2)}},
+		{"block comment", "// +gobra\n\npackage p\n\n/* Unrelated prose: ##(--disablePureFunctsTerminationRequirement) */\n", []string{optionRefused("p.go", 5)}},
+		{"string", "// +gobra\n\npackage p\n\n// Options is an ordinary Go string.\nconst Options = \"##(--noVerify)\"\n", []string{optionRefused("p.go", 6)}},
+		{"raw string", "// +gobra\n\npackage p\n\nconst Options = `the options:\n##(--noVerify)\n`\n", []string{optionRefused("p.go", 6)}},
+		{"annotation", "// +gobra\n\npackage p\n\nfunc F() {\n\t//@ ##(--noVerify)\n}\n", []string{optionRefused("p.go", 6)}},
+		{"code", "##(--noVerify)\n// +gobra\npackage p\n", []string{optionRefused("p.go", 1)}},
+		{"a line each", "// ##(--noVerify) and ##(--int32)\n// +gobra\npackage p // ##(--noVerify)\n", []string{optionRefused("p.go", 1), optionRefused("p.go", 3)}},
+		{"CRLF", "// +gobra\r\n\r\npackage p\r\n\r\n// ##(--noVerify)\r\n", []string{optionRefused("p.go", 5)}},
+		{"unclosed", "// +gobra\npackage p\n// ##(--noVerify\n", []string{optionRefused("p.go", 3)}},
+		{"with a space", "// +gobra\n// ## (--disablePureFunctsTerminationRequirement)\n\npackage p\n", nil},
+		{"no mark", "// +gobra\n// #(--noVerify) # #(--noVerify) ##\n// (--noVerify)\npackage p\n", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := inFileOptions("p.go", []byte(tc.src)); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("refused %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// Run refuses a package before Gobra runs: Docker is never called, the run
+// fails with the refusals, and every function is one Gobra never saw. Run
+// reads the files it gives Gobra, the marked ones, or every one when none
+// is, and a mark with a space goes to Gobra as any other text does.
+func TestRunRefusesInFileOptionsBeforeGobraRuns(t *testing.T) {
+	bin := t.TempDir()
+	log := filepath.Join(t.TempDir(), "docker")
+	t.Setenv("GOBRA974_LOG", log)
+	stand := "#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"$GOBRA974_LOG\"\n[ \"$1\" = run ] || exit 0\necho 'Gobra found 0 errors.'\n"
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(stand), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	write := func(t *testing.T, files map[string]string) string {
+		t.Helper()
+		dir := t.TempDir()
+		for name, src := range files {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
+	}
+	for _, tc := range []struct {
+		name               string
+		files              map[string]string
+		errors, unverified []string
+	}{
+		{"a marked file", map[string]string{
+			"a.go":       Header + "\npackage a\n\n// A is proved.\n//@ ensures true\nfunc A() {}\n\nconst options = `##(--noVerify)`\n",
+			"b.go":       Header + "\npackage a\n\nfunc B() {}\n",
+			"explore.go": "package a\n\n// Gobra isn't given this file: ##(--noVerify)\nfunc Init() {}\n",
+		}, []string{optionRefused("a.go", 8)}, []string{"A", "B", "Init"}},
+		{"no marked file", map[string]string{
+			"a.go":       "package a\n\nfunc A() {}\n",
+			"explore.go": "package a\n\n// ##(--noVerify)\nfunc Init() {}\n",
+		}, []string{optionRefused("explore.go", 3)}, []string{"A", "Init"}},
+		{"a file Go can't parse", map[string]string{
+			"a.go": Header + "\npackage a\n\n##(--noVerify)\nfunc A() {}\n",
+			"b.go": Header + "\npackage a\n\nfunc B() {}\n",
+		}, []string{optionRefused("a.go", 4)}, []string{"B"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, err := Run(t.Context(), "gobra974", write(t, tc.files), true)
+			if err != nil || r.Passed || !reflect.DeepEqual(r.Errors, tc.errors) {
+				t.Fatalf("got %+v, %v; want only the refusals %q", r, err, tc.errors)
+			}
+			if r.Functions != nil || r.Contracts != nil || r.Overflow || r.Members != nil || !reflect.DeepEqual(r.Unverified, tc.unverified) {
+				t.Errorf("got %+v; want nothing checked, and every function unseen: %q", r, tc.unverified)
+			}
+			if b, err := os.ReadFile(log); !os.IsNotExist(err) {
+				t.Fatalf("Docker was called before the refusal: %q, %v", b, err)
+			}
+		})
+	}
+	t.Run("a mark with a space", func(t *testing.T) {
+		dir := write(t, map[string]string{"a.go": Header + "\npackage a\n\n// ## (--noVerify) is no mark.\nfunc A() {}\n"})
+		r, err := Run(t.Context(), "gobra974", dir, true)
+		if err != nil || !r.Passed || len(r.Errors) != 0 || !reflect.DeepEqual(r.Functions, []string{"A"}) {
+			t.Fatalf("got %+v, %v; want Gobra's pass", r, err)
+		}
+		b, err := os.ReadFile(log)
+		if err != nil || strings.Count("\n"+string(b), "\nrun\n") != 1 {
+			t.Fatalf("Docker was called %q, %v; want one run", b, err)
+		}
+	})
 }
