@@ -318,15 +318,18 @@ func (g Go) exploreLarger(ctx context.Context, projectDir, pkg string, sizes map
 		return Exploration{}, err
 	}
 	// The explorer is made larger in the copy, which is what the sandbox
-	// builds, by the same rule that chose to run the check.
-	copied := filepath.Join(src, rel)
-	rewritten, reason := goLarger(copied, sizes)
-	if reason != "" {
-		return Exploration{}, errors.New("in the sandbox's copy, " + reason)
-	}
-	for name, b := range rewritten {
-		if err := os.WriteFile(filepath.Join(copied, name), b, 0o644); err != nil {
-			return Exploration{}, err
+	// builds, by the same rule that chose to run the check. With no bound
+	// to make larger, the copy is explored as it is.
+	if len(sizes) > 0 {
+		copied := filepath.Join(src, rel)
+		rewritten, reason := goLarger(copied, sizes)
+		if reason != "" {
+			return Exploration{}, errors.New("in the sandbox's copy, " + reason)
+		}
+		for name, b := range rewritten {
+			if err := os.WriteFile(filepath.Join(copied, name), b, 0o644); err != nil {
+				return Exploration{}, err
+			}
 		}
 	}
 	if err := os.MkdirAll(agreeDir, 0o755); err != nil {
