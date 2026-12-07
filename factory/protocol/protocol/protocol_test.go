@@ -48,15 +48,20 @@ func TestInvariants(t *testing.T) {
 			s.Scope != ScopeOne || s.MergedBy != Nobody || s.MergedHead != NoHead) {
 			t.Fatalf("a ratified proposal waits for its build with an earlier pull request left: %+v", s)
 		}
-		if s.RebuiltAfter != FailNone && s.RebuiltAfter != FailGate {
-			t.Fatalf("built again after a failure other than the factory's own gate: %+v", s)
+		if s.RebuiltAfter != FailNone && s.RebuiltAfter != FailGate && s.RebuiltAfter != RebuiltClosedGate && s.RebuiltAfter != RebuiltClosedCI {
+			t.Fatalf("built again without an authorized reason: %+v", s)
+		}
+		if s.RebuiltAfter == FailGate && s.Ratified == ModeledProposal {
+			t.Fatalf("plan Rebuild replaced modeled work: %+v", s)
 		}
 		if building(s.Kind) {
 			if s.Ratified == NoP || s.Ratified != s.Proposal {
 				t.Fatalf("not the current proposal: %+v", s)
 			}
-			if s.Open[0] || s.Open[1] {
-				t.Fatalf("open question while ratified: %+v", s)
+			for _, open := range s.Open {
+				if open {
+					t.Fatalf("open question while ratified: %+v", s)
+				}
 			}
 			if s.RatifiedBase != s.Amends {
 				t.Fatalf("amended a moved lock: %+v", s)
