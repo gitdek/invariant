@@ -97,7 +97,7 @@ func (c Clone) Runs(ctx context.Context, issue int, steps []string) (map[string]
 		}
 		state, err := c.runState(ctx, sha)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("the run record of %s: %w", step, err)
 		}
 		records[step] = RunRecord{State: state, Commit: sha}
 	}
