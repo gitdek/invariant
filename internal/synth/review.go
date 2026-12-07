@@ -147,6 +147,9 @@ func ReviewDriver(ctx context.Context, backend Backend, dir string, transcript s
 
 // reviewFiles discovers declarations across the Go package, regardless of
 // filename. Not being able to read or discover them is not an exemption.
+// The gate's harness only calls Init and Try or Successors, so a
+// package-level function value, such as var Init = func() State {...},
+// declares an explorer as surely as a function does.
 func reviewFiles(p *project.Project) ([]string, error) {
 	if l := p.Manifest.Language; l != "" && l != "go" {
 		if p.Manifest.Conformance == "" {
@@ -183,15 +186,29 @@ func reviewFiles(p *project.Project) ([]string, error) {
 		}
 		declares := false
 		for _, decl := range file.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Recv != nil {
-				continue
+			var names []*ast.Ident
+			switch d := decl.(type) {
+			case *ast.FuncDecl:
+				if d.Recv == nil {
+					names = append(names, d.Name)
+				}
+			case *ast.GenDecl:
+				if d.Tok != token.VAR {
+					continue
+				}
+				for _, spec := range d.Specs {
+					if v, ok := spec.(*ast.ValueSpec); ok {
+						names = append(names, v.Names...)
+					}
+				}
 			}
-			switch fn.Name.Name {
-			case "Init":
-				init, declares = true, true
-			case "Try", "Successors":
-				steps, declares = true, true
+			for _, name := range names {
+				switch name.Name {
+				case "Init":
+					init, declares = true, true
+				case "Try", "Successors":
+					steps, declares = true, true
+				}
 			}
 		}
 		if declares {
