@@ -467,12 +467,19 @@ func (f *Factory) publishPlan(ctx context.Context, t Thread, ratified Post, resu
 	if configured {
 		next = withTrusted(next, sc.Trusted)
 	}
+	var body string
+	if !found || held && pr.State == "open" {
+		body = planPullRequestBodyWithEvidence(t, next, res, sc.Trusted, result)
+		if err := checkPullRequestBody(body); err != nil {
+			return err
+		}
+	}
 	if !found {
 		if err := f.recovers(ctx, n, "open a pull request", f.canOpenPullRequest(building(RunDone, true, false), ok && !held)); err != nil {
 			return err
 		}
 		if pr, err = f.GitHub.CreatePullRequest(ctx, github.NewPullRequest{
-			Title: t.Issue.Title, Head: m.Branch, Base: f.Base, Draft: !ok || held, Body: planPullRequestBody(t, next, res, sc.Trusted),
+			Title: t.Issue.Title, Head: m.Branch, Base: f.Base, Draft: !ok || held, Body: body,
 		}); err != nil {
 			return err
 		}
@@ -492,7 +499,7 @@ func (f *Factory) publishPlan(ctx context.Context, t Thread, ratified Post, resu
 	// a new one would. Setting it again is harmless, and no other recovered
 	// pull request's description is touched.
 	if found && held && pr.State == "open" {
-		if pr, err = f.GitHub.DescribePullRequest(ctx, pr.Number, planPullRequestBody(t, next, res, sc.Trusted)); err != nil {
+		if pr, err = f.GitHub.DescribePullRequest(ctx, pr.Number, body); err != nil {
 			return err
 		}
 	}
