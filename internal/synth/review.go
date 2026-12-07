@@ -4,9 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"io"
 	"io/fs"
 	"os"
@@ -146,10 +143,13 @@ func ReviewDriver(ctx context.Context, backend Backend, dir string, transcript s
 }
 
 // reviewFiles discovers declarations across the Go package, regardless of
-// filename. Not being able to read or discover them is not an exemption.
-// The gate's harness only calls Init and Try or Successors, so a
-// package-level function value, such as var Init = func() State {...},
-// declares an explorer as surely as a function does.
+// filename or build constraints (verify.FindGoExplorer): a gate on another
+// machine may build a file this one leaves out, such as one for another
+// architecture, and the review must name it (#960). Not being able to read
+// or discover them is not an exemption. The gate's
+// harness only calls Init and Try or Successors, so a package-level function
+// value, such as var Init = func() State {...}, declares an explorer as
+// surely as a function does.
 func reviewFiles(p *project.Project) ([]string, error) {
 	if l := p.Manifest.Language; l != "" && l != "go" {
 		if p.Manifest.Conformance == "" {
@@ -166,57 +166,16 @@ func reviewFiles(p *project.Project) ([]string, error) {
 		}
 		return []string{p.Manifest.Conformance}, nil
 	}
-	entries, err := os.ReadDir(p.CodeDir())
+	explorer, err := verify.FindGoExplorer(p.CodeDir())
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("discover the explorer: %w", err)
+	}
+	if len(explorer.Files) > 0 && !explorer.Whole() {
+		return nil, fmt.Errorf("the Go explorer needs Init and Try or Successors declarations")
 	}
 	var files []string
-	var init, steps bool
-	for _, entry := range entries {
-		name := entry.Name()
-		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-			continue
-		}
-		if !entry.Type().IsRegular() {
-			return nil, fmt.Errorf("the Go source %s is not a regular file", name)
-		}
-		file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(p.CodeDir(), name), nil, 0)
-		if err != nil {
-			return nil, fmt.Errorf("discover the explorer: %w", err)
-		}
-		declares := false
-		for _, decl := range file.Decls {
-			var names []*ast.Ident
-			switch d := decl.(type) {
-			case *ast.FuncDecl:
-				if d.Recv == nil {
-					names = append(names, d.Name)
-				}
-			case *ast.GenDecl:
-				if d.Tok != token.VAR {
-					continue
-				}
-				for _, spec := range d.Specs {
-					if v, ok := spec.(*ast.ValueSpec); ok {
-						names = append(names, v.Names...)
-					}
-				}
-			}
-			for _, name := range names {
-				switch name.Name {
-				case "Init":
-					init, declares = true, true
-				case "Try", "Successors":
-					steps, declares = true, true
-				}
-			}
-		}
-		if declares {
-			files = append(files, filepath.ToSlash(filepath.Join(p.Manifest.Code, name)))
-		}
-	}
-	if len(files) > 0 && (!init || !steps) {
-		return nil, fmt.Errorf("the Go explorer needs Init and Try or Successors declarations")
+	for _, name := range explorer.Files {
+		files = append(files, filepath.ToSlash(filepath.Join(p.Manifest.Code, name)))
 	}
 	return files, nil
 }
