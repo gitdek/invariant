@@ -2,9 +2,11 @@ package gobra
 
 import (
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func fixture(t *testing.T, name string) string {
@@ -99,5 +101,57 @@ func TestFunctions(t *testing.T) {
 	}
 	if len(all) != 10 || !reflect.DeepEqual(all, withContract) {
 		t.Errorf("functions = %v, with contracts = %v; want all 10 to carry a contract", all, withContract)
+	}
+}
+
+// Synthetic multi-leaf reports exercise aggregation beyond the real captures:
+// a bodyless leaf can take time, and an unfinished body can take time too.
+func TestParseRunAggregatesOnlyCompletedBodies(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.go"), []byte("package a\nfunc F() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, leaves      string
+		complete, success bool
+		duration          time.Duration
+	}{
+		{"completed failure", `{"hasBody":true,"verified":true,"success":true,"time":2.5},{"hasBody":true,"verified":true,"success":false,"time":4},{"hasBody":false,"verified":false,"time":19}`, true, false, 6500 * time.Microsecond},
+		{"unfinished with time", `{"hasBody":true,"verified":true,"success":true,"time":3},{"hasBody":true,"verified":false,"time":7}`, false, false, 0},
+		{"bodiless", `{"hasBody":false,"verified":false,"time":9}`, false, false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stats := []byte(`[{"id":".. - a.F()","viperMembers":[` + tc.leaves + `]}]`)
+			r, err := ParseRun(dir, "Gobra found 1 errors.", stats, 1)
+			if err != nil || r.Passed || len(r.Members) != 1 {
+				t.Fatalf("ordinary failed result: %+v, %v", r, err)
+			}
+			m := r.Members[0]
+			if m.Verified != tc.complete || m.Success != tc.success || m.Duration != tc.duration || m.File != "a.go" || m.Symbol != "F" {
+				t.Fatalf("aggregation: %+v", m)
+			}
+		})
+	}
+}
+
+func TestParseRunKeepsEveryTimeoutMessage(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.go"), []byte("package a\nfunc F() {}\nfunc G() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := "The verification of member .. - a.F() did not terminate\n" +
+		"The verification of member .. - a.G() did not terminate\n" +
+		"The verification of 2 members timed out.\n" + strings.Repeat("other output\n", 30)
+	stats := []byte(`[{"id":".. - a.F()","abstract":true,"trusted":true,"viperMembers":[{"hasBody":false,"verified":false,"time":8}]}]`)
+	for _, report := range [][]byte{nil, []byte("{truncated"), stats} {
+		r, err := ParseRun(dir, out, report, 1)
+		if err == nil || r.Passed {
+			t.Fatalf("timeout: %+v, %v", r, err)
+		}
+		for _, want := range []string{"a.go: F", "a.go: G", "member .. - a.F() did not terminate", "member .. - a.G() did not terminate", "2 members timed out"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("lost %q: %v", want, err)
+			}
+		}
 	}
 }

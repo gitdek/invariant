@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/gitdek/invariant/internal/conformance"
+	"github.com/gitdek/invariant/internal/gobra"
 	"github.com/gitdek/invariant/internal/verify"
 )
 
@@ -176,6 +177,9 @@ func Markdown(r *verify.Report) string {
 		}
 	}
 
+	if r.Code != nil {
+		b.WriteString(gobra.Progress(r.Code.Members))
+	}
 	if len(r.TLCAttempts) > 0 {
 		b.WriteString("\n<details>\n<summary>TLC resource history</summary>\n\n")
 		b.WriteString("Allocations and retry outcomes are operational history, excluded from the evidence fingerprint.\n\n")

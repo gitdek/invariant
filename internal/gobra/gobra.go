@@ -9,6 +9,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/gitdek/invariant/internal/toolchain"
@@ -33,7 +35,8 @@ type Result struct {
 	// Unverified lists functions in files without the // +gobra header. Gobra
 	// never sees them; the receipt says so.
 	Unverified []string
-	Overflow   bool // integer overflow was checked too
+	Overflow   bool     // integer overflow was checked too
+	Members    []Member // diagnostic progress, not proof evidence
 }
 
 var (
@@ -86,21 +89,30 @@ const Header = "// +gobra"
 // that looped held an agent's gate call for most of an hour.
 var Timeout = 20 * time.Minute
 
+// PackageTimeout leaves Gobra time to write its report before the container
+// backstop. This deliberately gives the proof thirty seconds less time.
+var PackageTimeout = 19*time.Minute + 30*time.Second
+
 // Run verifies the package in dir with the Gobra image, which is pinned by
 // digest and published for linux/amd64 only. It runs with no network, and
 // for Timeout at most.
 func Run(ctx context.Context, image, dir string, overflow bool) (Result, error) {
-	files, skipped, err := sources(dir)
+	files, _, err := sources(dir)
 	if err != nil {
 		return Result{}, err
 	}
+	report, err := os.MkdirTemp("", "invariant-gobra-")
+	if err != nil {
+		return Result{}, err
+	}
+	defer os.RemoveAll(report)
 	ctx, cancel := context.WithTimeout(ctx, Timeout)
 	defer cancel()
-	args := []string{"run", "--rm", "--network", "none", "--platform", "linux/amd64", "-v", dir + ":/work:ro", image}
+	args := []string{"run", "--rm", "--network", "none", "--platform", "linux/amd64", "-v", dir + ":/work:ro", "-v", report + ":/report", image}
 	if overflow {
 		args = append(args, "--overflow")
 	}
-	args = append(args, "-i")
+	args = append(args, "--packageTimeout", strconv.FormatFloat(PackageTimeout.Seconds(), 'f', -1, 64)+"s", "-g", "/report", "-i")
 	for _, f := range files {
 		args = append(args, "/work/"+f)
 	}
@@ -108,23 +120,60 @@ func Run(ctx context.Context, image, dir string, overflow bool) (Result, error) 
 	cmd := toolchain.Docker(ctx, args...)
 	cmd.Stdout, cmd.Stderr = &out, &out
 	code := 0
-	if err := cmd.Run(); err != nil {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return Result{}, fmt.Errorf("Gobra didn't finish within %s: simplify the contracts, or split the function whose proof runs long", Timeout)
-		}
+	runErr := cmd.Run()
+	if runErr != nil {
+		code = -1
 		var exit *exec.ExitError
-		if !errors.As(err, &exit) {
-			return Result{}, fmt.Errorf("running Gobra: %w", err)
+		if errors.As(runErr, &exit) {
+			code = exit.ExitCode()
 		}
-		code = exit.ExitCode()
 	}
-	r := Parse(out.String(), code)
+	// Statistics are optional diagnostics, including when the run was killed
+	// or the report was interrupted halfway through being written.
+	stats, _ := readStatistics(report)
+	r, err := ParseRun(dir, out.String(), stats, code)
 	r.Overflow = overflow
-	if r.Functions, r.Contracts, err = functions(dir, files); err != nil {
-		return r, err
+	if ctx.Err() != nil {
+		r.Passed = false
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return r, fmt.Errorf("Gobra didn't finish within %s: simplify the contracts, or split the function whose proof runs long: %w%s", Timeout, ctx.Err(), timeoutDetails(out.String(), r.Members))
+		}
+		return r, fmt.Errorf("running Gobra: %w%s", ctx.Err(), timeoutDetails(out.String(), r.Members))
 	}
-	r.Unverified, _, err = functions(dir, skipped)
+	if runErr != nil {
+		var exit *exec.ExitError
+		if !errors.As(runErr, &exit) {
+			return r, fmt.Errorf("running Gobra: %w", runErr)
+		}
+	}
 	return r, err
+}
+
+// readStatistics confines the container's output to its report directory.
+// A pipe must never hold up return or cleanup after a timeout or cancellation.
+func readStatistics(dir string) ([]byte, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	f, err := root.OpenFile("stats.json", os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("stats.json in Gobra's report directory isn't a regular file")
+	}
+	b, err := io.ReadAll(f)
+	if err != nil {
+		return nil, err
+	}
+	return b, nil
 }
 
 // sources splits the package's non-test Go files into the ones Gobra
