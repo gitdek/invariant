@@ -1,23 +1,43 @@
 package gobra
 
 import (
+	"bytes"
 	"fmt"
 	"go/scanner"
 	"go/token"
 	"regexp"
+	"sort"
 )
 
-// Gobra removes annotation delimiters before lexing Go source, even inside
-// comments and strings. Do the rewrites first too: removing a delimiter can
-// join tokens or expose a comment. Keep each surviving byte's physical line;
-// neither removed newlines nor Go's //line directives may move a diagnostic.
-var annotationDelimiters = []*regexp.Regexp{
-	regexp.MustCompile(`//[ \t\n\x0b\f\r]*@`),
-	regexp.MustCompile(`/\*@`),
-	regexp.MustCompile(`@\*/`),
+// The pinned Gobra rewrites Go source before lexing it, even inside comments
+// and strings, so the reader repeats what it does (its Gobrafier). Its goified
+// rewrites come first, and most of them move text into code, from comments and
+// strings too, so the reader refuses their annotations instead of following
+// them. Its pure rewrite stays in place, so the reader repeats it. Then Gobra
+// removes annotation delimiters, which can join tokens or expose a comment.
+// Each surviving byte keeps its physical line; neither removed newlines nor
+// Go's //line directives may move a diagnostic.
+const space = `[ \t\n\x0b\f\r]` // Java's \s
+
+var (
+	// Each goified rewrite that moves text needs one of these. Any amount of
+	// whitespace before the @ covers what the pure rewrite removes.
+	goifiedAnnotation = regexp.MustCompile(`(?://|/\*)` + space + `*@` + space + `*(ghost-parameters|ghost-results|addressable|with|unfolding):`)
+	pureAnnotation    = regexp.MustCompile(`//` + space + `?@` + space + `*pure`)
+	// Gobra removes these in this order, each from the previous result.
+	annotationDelimiters = []*regexp.Regexp{
+		regexp.MustCompile(`//` + space + `?@` + space + `*`),
+		regexp.MustCompile(`/\*` + space + `?@[\t\r\f]*`),
+		regexp.MustCompile(`[\t\r\f]*@` + space + `?\*/`),
+	}
+)
+
+type sourceRefusal struct {
+	line int
+	what string
 }
 
-func annotationSource(src []byte) ([]byte, []int) {
+func annotationSource(src []byte) ([]byte, []int, []sourceRefusal) {
 	lines := make([]int, len(src)+1)
 	line := 1
 	for i, b := range src {
@@ -27,20 +47,96 @@ func annotationSource(src []byte) ([]byte, []int) {
 		}
 	}
 	lines[len(src)] = line
-	for _, delimiter := range annotationDelimiters {
-		var out []byte
-		var original []int
-		start := 0
-		for _, span := range delimiter.FindAllIndex(src, -1) {
-			out = append(out, src[start:span[0]]...)
-			original = append(original, lines[start:span[0]]...)
-			start = span[1]
-		}
-		out = append(out, src[start:]...)
-		original = append(original, lines[start:]...)
-		src, lines = out, original
+	var refused []sourceRefusal
+	for _, m := range goifiedAnnotation.FindAllSubmatchIndex(src, -1) {
+		refused = append(refused, sourceRefusal{lines[m[0]], "goified " + string(src[m[2]:m[3]]) + " annotation"})
 	}
-	return src, lines
+	var escaped []int
+	src, lines, escaped = pureRewrite(src, lines)
+	for _, line := range escaped {
+		refused = append(refused, sourceRefusal{line, `pure annotation holding \ or $`})
+	}
+	for _, delimiter := range annotationDelimiters {
+		src, lines = remove(src, lines, delimiter.FindAllIndex(src, -1))
+	}
+	return src, lines, refused
+}
+
+// pureRewrite repeats Gobra's (?m)//\s?@\s*pure(.*?)\s*$, replaced with pure
+// and the group: it removes the annotation's opening and the whitespace
+// after the group up to the last line terminator Java's $ can stop before.
+// A group holding \ or $ is a Java replacement escape, so its line is
+// returned for refusal rather than followed.
+func pureRewrite(src []byte, lines []int) ([]byte, []int, []int) {
+	var spans [][]int
+	var escaped []int
+	for from := 0; ; {
+		m := pureAnnotation.FindIndex(src[from:])
+		if m == nil {
+			break
+		}
+		start, group := from+m[0], from+m[1]
+		end := group // Java's . stops at its line terminators
+		for end < len(src) && !javaLineTerminator(src, end) {
+			end++
+		}
+		for end > group && isJavaSpace(src[end-1]) {
+			end--
+		}
+		stop := end // the longest \s* run, then back to where $ matches
+		for stop < len(src) && isJavaSpace(src[stop]) {
+			stop++
+		}
+		for !javaDollar(src, stop) {
+			stop--
+		}
+		if bytes.ContainsAny(src[group:end], `\$`) {
+			escaped = append(escaped, lines[start])
+		}
+		spans = append(spans, []int{start, group - len("pure")}, []int{end, stop})
+		from = stop
+	}
+	src, lines = remove(src, lines, spans)
+	return src, lines, escaped
+}
+
+func isJavaSpace(b byte) bool {
+	return bytes.IndexByte([]byte(" \t\n\x0b\f\r"), b) >= 0
+}
+
+// javaLineTerminator says whether a Java line terminator starts at i:
+// \n, \r, U+0085, U+2028 or U+2029.
+func javaLineTerminator(src []byte, i int) bool {
+	rest := src[i:]
+	return rest[0] == '\n' || rest[0] == '\r' || bytes.HasPrefix(rest, []byte("\u0085")) || bytes.HasPrefix(rest, []byte("\u2028")) || bytes.HasPrefix(rest, []byte("\u2029"))
+}
+
+// javaDollar says whether Java's multiline $ matches at i: at the end, or
+// before a line terminator, but never between \r and \n.
+func javaDollar(src []byte, i int) bool {
+	if i == len(src) {
+		return true
+	}
+	if src[i] == '\n' && i > 0 && src[i-1] == '\r' {
+		return false
+	}
+	return javaLineTerminator(src, i)
+}
+
+// remove drops spans, which are sorted and disjoint, keeping each surviving
+// byte's physical line.
+func remove(src []byte, lines []int, spans [][]int) ([]byte, []int) {
+	var out []byte
+	var original []int
+	start := 0
+	for _, span := range spans {
+		out = append(out, src[start:span[0]]...)
+		original = append(original, lines[start:span[0]]...)
+		start = span[1]
+	}
+	out = append(out, src[start:]...)
+	original = append(original, lines[start:]...)
+	return out, original
 }
 
 type sourceToken struct {
@@ -49,8 +145,7 @@ type sourceToken struct {
 	line int
 }
 
-func assumptionTokens(src []byte) []sourceToken {
-	src, lines := annotationSource(src)
+func assumptionTokens(src []byte, lines []int) []sourceToken {
 	fset := token.NewFileSet()
 	f := fset.AddFile("", -1, len(src))
 	var s scanner.Scanner
@@ -72,9 +167,9 @@ func assumptionTokens(src []byte) []sourceToken {
 }
 
 func assumptionRefusals(name string, src []byte) []string {
-	tokens := assumptionTokens(src)
+	src, lines, sites := annotationSource(src)
+	tokens := assumptionTokens(src, lines)
 	interfaces := interfaceMembers(tokens)
-	var refused []string
 	for i, t := range tokens {
 		what := ""
 		switch t.text {
@@ -93,8 +188,14 @@ func assumptionRefusals(name string, src []byte) []string {
 			what = "bodyless interface member"
 		}
 		if what != "" {
-			refused = append(refused, fmt.Sprintf("%s:%d: refused before Gobra runs: %s can supply an assumption, so it cannot support a proved claim", name, t.line, what))
+			sites = append(sites, sourceRefusal{t.line, what})
 		}
+	}
+	// The source's own refusals come first on their line, then the tokens'.
+	sort.SliceStable(sites, func(i, j int) bool { return sites[i].line < sites[j].line })
+	var refused []string
+	for _, site := range sites {
+		refused = append(refused, fmt.Sprintf("%s:%d: refused before Gobra runs: %s can supply an assumption, so it cannot support a proved claim", name, site.line, site.what))
 	}
 	return refused
 }

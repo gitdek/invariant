@@ -13,11 +13,22 @@ func TestAssumptionsReadRewrittenSource(t *testing.T) {
 		want      []string
 	}{
 		{"line", "//@ trusted\nfunc F() {}", []string{"1: trusted"}},
-		{"spaced", "// \t@ trusted\nfunc F() {}", []string{"1: trusted"}},
+		{"spaced", "// @ trusted\nfunc F() {}", []string{"1: trusted"}},
+		{"tab", "//\t@ trusted\nfunc F() {}", []string{"1: trusted"}},
+		// Gobra allows one whitespace character before the @, so these are
+		// ordinary comments, and a stray @ on the next line is Gobra's error.
+		{"two spaces", "// \t@ trusted\nfunc F() {}", nil},
+		{"two newlines", "//\n\n@ trusted\nfunc F() {}", []string{"3: trusted"}},
 		{"block", "/*@\nassume true\ninhale true\n@*/", []string{"2: assume", "3: inhale"}},
 		{"inline", "func F() { /*@ exhale true @*/ }", []string{"1: exhale"}},
 		{"repeated", "func F() {\n//@ assume true; assume true\n}", []string{"2: assume", "2: assume"}},
-		{"physical", "//line fictitious.go:900\r\n//\r\n@ trusted\r\nfunc F() {}", []string{"3: trusted"}},
+		{"physical", "//line fictitious.go:900\r\n//\n@ trusted\r\nfunc F() {}", []string{"3: trusted"}},
+		{"spaced block", "func F() { /* @ assume true @ */ }", []string{"1: assume"}},
+		{"block across lines", "func F() {\n/*\n@ assume true @\n*/\n}", []string{"3: assume"}},
+		{"line joins", "func F() { as//@ sume true\n}", []string{"1: assume"}},
+		{"line joins lines", "func F() { as//@\n\nsume true\n}", []string{"1: assume"}},
+		{"opening joins", "func F() { as/*@\tsume true @*/ }", []string{"1: assume"}},
+		{"closing joins", "func F() { /*@ as\t@*/sume true }", []string{"1: assume"}},
 		{"joined keyword", "func F() { as/*@sume true @*/ }", []string{"1: assume"}},
 		{"joined identifier", "func F() { assume/*@d := true @*/ }", nil},
 		{"exposed comment", "func F() { //*@/ assume true @*/\n}", nil},
@@ -45,6 +56,19 @@ func TestAssumptionsReadRewrittenSource(t *testing.T) {
 		{"imports", "import \"math\"\n//@ import _ \"math\"", []string{"1: import", "2: import"}},
 		{"wildcard", "//@ decreases /* explanation */ _\n//@ pure\nfunc F() bool { return true }", []string{"1: decreases _"}},
 		{"measure", "//@ decreases\n//@ pure\nfunc F() bool { return true }", nil},
+		{"pure", "// @ pure  \t\n\n// @ ensures true\nfunc F() bool { return true }", nil},
+		{"escaped pure", "//@ pure // $1\nfunc F() bool { return true }\n//@ pure \\u\nfunc G() bool { return true }", []string{"1: pure annotation holding \\ or $", "3: pure annotation holding \\ or $"}},
+		// The pure rewrite removes the space between /* and the \r, which
+		// Java's $ stops before, so Gobra opens an annotation there and
+		// G's assume is code. Go reads all of the first line as a comment.
+		{"pure opens a block", "//@ pure /* \r@ @*/\nfunc F() bool { return true }\nfunc G() {\n//@ assume false\n}", []string{"4: assume"}},
+		{"pure at the end", "//@ pure", nil},
+		{"goified parameters in a string", "var s = `\n//@ ghost-parameters: x int\n`\nfunc F() {}", []string{"2: goified ghost-parameters annotation"}},
+		{"goified results in a comment", "/*\n// @ ghost-results: r int\n*/\nfunc F() {}", []string{"2: goified ghost-results annotation"}},
+		{"goified with", "func F() {\ng() //@ with: x\nh() /*@ with: y @*/\n}", []string{"2: goified with annotation", "3: goified with annotation"}},
+		{"goified addressable", "func F() {\nx := 1 //@ addressable: x\n}", []string{"2: goified addressable annotation"}},
+		{"goified unfolding", "func F() { _ = /*@ unfolding: P() @*/ x }", []string{"1: goified unfolding annotation"}},
+		{"goified across whitespace", "func F() { g() // \n\n@ with: x\n}", []string{"1: goified with annotation"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var want []string

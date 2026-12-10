@@ -90,35 +90,44 @@ func Test974CoreAssumptionsFailTheRealGate(t *testing.T) {
 		name, addition, form string
 		python               bool
 		offset               int
+		assurance            string
 	}{
-		{"trusted function", "// @ trusted\nfunc Probe974() {}", "trusted", false, 0},
-		{"trusted method", "// @ trusted\nfunc (s *State) Probe974() {}", "trusted", false, 0},
-		{"assume", "func Probe974() {\n// @ assume true\n}", "assume", false, 1},
-		{"inhale", "func Probe974() {\n// @ inhale true\n}", "inhale", false, 1},
-		{"exhale", "func Probe974() {\n// @ exhale true\n}", "exhale", false, 1},
-		{"bodyless function", "func Probe974() bool", "bodyless", false, 0},
-		{"bodyless method", "func (s *State) Probe974() bool", "bodyless", false, 0},
-		{"bodyless predicate", "// @ pred Probe974()", "bodyless", false, 0},
-		{"inline bodyless interface", "type Probe974 interface { /*@ pure @*/ F() bool }", "bodyless", false, 0},
-		{"axiom", "/*@ type Domain974 domain {\naxiom { true }\n} @*/", "axiom", false, 1},
-		{"import", "import _ \"math\"", "import", false, 0},
-		{"ghost import", "// @ import _ \"math\"", "import", false, 0},
-		{"wildcard measure", "// @ decreases _\n// @ pure\nfunc Probe974() bool { return true }", "decreases _", false, 0},
-		{"Assume", "def probe974() -> None:\n    Assume(True)", "Assume", true, 1},
-		{"Inhale", "def probe974() -> None:\n    Inhale(True)", "Inhale", true, 1},
-		{"Exhale", "def probe974() -> None:\n    Exhale(True)", "Exhale", true, 1},
-		{"ContractOnly", "@ContractOnly\ndef probe974() -> None:\n    pass", "ContractOnly", true, 0},
-		{"abstractmethod", "from abc import abstractmethod\nclass Probe974:\n    @abstractmethod\n    def step(self) -> None:\n        pass", "abstractmethod", true, 2},
-		{"Pure", "@Pure\ndef probe974() -> int:\n    return 1", "Pure", true, 0},
-		{"class alias", "class Probe974:\n    from nagini_contracts.contracts import Assume as fact\ndef probe974() -> None:\n    Probe974.fact(True)", "Assume", true, 3},
-		{"class decorator alias", "class Probe974:\n    from nagini_contracts.contracts import ContractOnly as opaque\n@Probe974.opaque\ndef probe974() -> None:\n    pass", "ContractOnly", true, 2},
+		{"trusted function", "// @ trusted\nfunc Probe974() {}", "trusted", false, 0, ""},
+		{"trusted method", "// @ trusted\nfunc (s *State) Probe974() {}", "trusted", false, 0, ""},
+		{"assume", "func Probe974() {\n// @ assume true\n}", "assume", false, 1, ""},
+		{"inhale", "func Probe974() {\n// @ inhale true\n}", "inhale", false, 1, ""},
+		{"exhale", "func Probe974() {\n// @ exhale true\n}", "exhale", false, 1, ""},
+		// Go itself refuses a function without a body, so the copy's tests
+		// can't build either, and its code is unchecked rather than tested.
+		{"bodyless function", "func Probe974() bool", "bodyless", false, 0, "unchecked"},
+		{"bodyless method", "func (s *State) Probe974() bool", "bodyless", false, 0, "unchecked"},
+		{"bodyless predicate", "// @ pred Probe974()", "bodyless", false, 0, ""},
+		{"spaced block", "func Probe974() {\n/* @ assume true @ */\n}", "assume", false, 1, ""},
+		{"goified parameters", "var probe974 = `\n//@ ghost-parameters: x int\n`\n\nfunc Probe974() {}", "goified ghost-parameters annotation", false, 1, ""},
+		{"inline bodyless interface", "type Probe974 interface { /*@ pure @*/ F() bool }", "bodyless", false, 0, ""},
+		{"axiom", "/*@ type Domain974 domain {\naxiom { true }\n} @*/", "axiom", false, 1, ""},
+		{"import", "import _ \"math\"", "import", false, 0, ""},
+		{"ghost import", "// @ import _ \"math\"", "import", false, 0, ""},
+		{"wildcard measure", "// @ decreases _\n// @ pure\nfunc Probe974() bool { return true }", "decreases _", false, 0, ""},
+		{"Assume", "def probe974() -> None:\n    Assume(True)", "Assume", true, 1, ""},
+		{"Inhale", "def probe974() -> None:\n    Inhale(True)", "Inhale", true, 1, ""},
+		{"Exhale", "def probe974() -> None:\n    Exhale(True)", "Exhale", true, 1, ""},
+		{"ContractOnly", "@ContractOnly\ndef probe974() -> None:\n    pass", "ContractOnly", true, 0, ""},
+		{"abstractmethod", "from abc import abstractmethod\nclass Probe974:\n    @abstractmethod\n    def step(self) -> None:\n        pass", "abstractmethod", true, 2, ""},
+		{"Pure", "@Pure\ndef probe974() -> int:\n    return 1", "Pure", true, 0, ""},
+		{"class alias", "class Probe974:\n    from nagini_contracts.contracts import Assume as fact\ndef probe974() -> None:\n    Probe974.fact(True)", "Assume", true, 3, ""},
+		{"class decorator alias", "class Probe974:\n    from nagini_contracts.contracts import ContractOnly as opaque\n@Probe974.opaque\ndef probe974() -> None:\n    pass", "ContractOnly", true, 2, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			dir, file, line := coreAssumptionExample(t, tc.python, tc.addition)
 			r := coreAssumptionGate(t, dir)
-			if r.Passed || r.Code == nil || r.Code.Passed || r.CodeAssurance() != "tested against the model" {
-				t.Fatalf("refused core claims proof: %+v", r.Code)
+			assurance := tc.assurance
+			if assurance == "" {
+				assurance = "tested against the model"
+			}
+			if r.Passed || r.Code == nil || r.Code.Passed || r.CodeAssurance() != assurance {
+				t.Fatalf("refused core claims %q, want %q: %+v", r.CodeAssurance(), assurance, r.Code)
 			}
 			where := fmt.Sprintf("%s:%d:", file, line+tc.offset)
 			if len(r.Code.Errors) != 1 || !strings.Contains(r.Code.Errors[0], where) || !strings.Contains(r.Code.Errors[0], tc.form) || !strings.Contains(r.Code.Errors[0], "before "+r.Code.Verifier+" runs") {
@@ -213,7 +222,9 @@ func Test974GobraSourceMatchesPinnedUnparse(t *testing.T) {
 	}
 	cases := []sourceCase{
 		{"line", "//@ assume true", []string{"assume"}},
-		{"spaced line", "// \t@ assume true", []string{"assume"}},
+		{"spaced line", "// @ assume true", []string{"assume"}},
+		{"tab line", "//\t@ assume true", []string{"assume"}},
+		{"two spaces", "// \t@ assume true", nil},
 		{"block", "/*@\nassume true\n@*/", []string{"assume"}},
 		{"inline block", "/*@ assume true @*/", []string{"assume"}},
 		{"CRLF", "/*@\r\nassume true\r\n@*/", []string{"assume"}},
@@ -226,6 +237,12 @@ func Test974GobraSourceMatchesPinnedUnparse(t *testing.T) {
 		{"strings", "s := \"assume true; inhale true\"\nr := `exhale true`\n_ = s\n_ = r", nil},
 		{"rewritten strings", "s := \"//@ assume true @*/\"\nr := `/*@ inhale true @*/`\n_ = s\n_ = r", nil},
 		{"two sites", "//@ assume true; inhale true", []string{"assume", "inhale"}},
+		{"spaced block", "/* @ assume true @ */", []string{"assume"}},
+		{"block across lines", "/*\n@ assume true @\n*/", []string{"assume"}},
+		{"line joins", "as//@ sume true", []string{"assume"}},
+		{"line joins lines", "as//@\n\nsume true", []string{"assume"}},
+		{"opening joins", "as/*@\tsume true @*/", []string{"assume"}},
+		{"closing joins", "/*@ as\t@*/sume true", []string{"assume"}},
 	}
 	for i := range cases {
 		cases[i].source = "func Probe974() {\n" + cases[i].source + "\n}\n"
@@ -233,7 +250,9 @@ func Test974GobraSourceMatchesPinnedUnparse(t *testing.T) {
 	cases = append(cases,
 		sourceCase{"inline interface pure", "type I interface { /*@ pure @*/ F() bool }\nfunc Probe974() {}", []string{"bodyless interface member"}},
 		sourceCase{"interface specifications", "type I interface { /*@ requires ready(); ensures ready(); decreases 0; pure @*/ F() bool }\nfunc Probe974() {}", []string{"bodyless interface member"}},
-		sourceCase{"interface physical lines", "type I interface {\r\n//\r\n@ pure\r\nF() bool\r\n}\r\nfunc Probe974() {}", []string{"bodyless interface member"}},
+		sourceCase{"interface physical lines", "type I interface {\r\n//\n@ pure\r\nF() bool\r\n}\r\nfunc Probe974() {}", []string{"bodyless interface member"}},
+		sourceCase{"pure", "// @ pure  \t\n\n// @ ensures true\nfunc Probe974() bool { return true }", nil},
+		sourceCase{"pure opens a block", "//@ pure /* \r@ @*/\nfunc Probe974() bool { return true }\nfunc G() {\n//@ assume false\n}", []string{"assume"}},
 		sourceCase{"repeated interface members", "type I interface { /*@ pure @*/ F() bool; /*@ pure @*/ G() bool }\nfunc Probe974() {}", []string{"bodyless interface member", "bodyless interface member"}},
 	)
 	for _, tc := range cases {
@@ -245,6 +264,8 @@ func Test974GobraSourceMatchesPinnedUnparse(t *testing.T) {
 			if !reflect.DeepEqual(forms, tc.forms) {
 				t.Fatalf("reader found %q, want %q", forms, tc.forms)
 			}
+			// The pinned Gobra writes its unparse beside the input, as
+			// p.go.unparsed, so the input's directory must be writable.
 			dir, report := t.TempDir(), t.TempDir()
 			if err := os.WriteFile(filepath.Join(dir, "p.go"), []byte(src), 0o644); err != nil {
 				t.Fatal(err)
@@ -252,14 +273,14 @@ func Test974GobraSourceMatchesPinnedUnparse(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), gobra.Timeout)
 			defer cancel()
 			cmd := toolchain.Docker(ctx, "run", "--rm", "--network", "none", "--platform", "linux/amd64",
-				"-v", dir+":/work:ro", "-v", report+":/report", toolchain.GobraImage,
+				"-v", dir+":/work", "-v", report+":/report", toolchain.GobraImage,
 				"--parseOnly", "--unparse", "-g", "/report", "-i", "/work/p.go")
 			out, err := cmd.CombinedOutput()
 			if err != nil {
 				t.Fatalf("pinned Gobra no longer parses %s: %v\n%s", tc.name, err, out)
 			}
 			var unparsed []string
-			err = filepath.WalkDir(report, func(path string, entry os.DirEntry, err error) error {
+			err = filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
 				if err != nil || entry.IsDir() {
 					return err
 				}
