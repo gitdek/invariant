@@ -75,7 +75,7 @@ func TestLargeDisplay984DashboardPreviewsArchivesAndRefresh(t *testing.T) {
 		t.Fatal("lost alternative")
 	}
 	for i, mode := range []string{"smaller_bound", "paths_only"} {
-		label := "paths only"
+		label := "nothing to show"
 		if i == 0 {
 			label = "smaller-bound chart"
 		}

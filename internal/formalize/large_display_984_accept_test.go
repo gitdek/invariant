@@ -300,7 +300,7 @@ func TestLargeDisplay984PreviewReceiptPersistence(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		label := strings.ReplaceAll(mode, "_", " ")
+		label := "nothing to show"
 		if mode == "smaller_bound" {
 			label = "smaller-bound chart"
 		}
@@ -413,7 +413,7 @@ func TestLargeDisplay984ComparisonScopesAndIdentity(t *testing.T) {
 	}
 	display984Comparison(t, q, tc, [2]comparison984Scope{
 		{"smaller_bound", "smaller-bound chart", "501", "2"},
-		{"paths_only", "paths only", "501", "501"},
+		{"paths_only", "nothing to show", "501", "501"},
 	})
 	// The small baseline's complete graph has the same size as the candidate's
 	// smaller display, but their original checking scopes are 2 and 501.

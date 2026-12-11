@@ -119,6 +119,20 @@ func PathsMarkdown(paths []ReachabilityPath) string {
 	return b.String()
 }
 
+func CompactPathsMarkdown(paths []ReachabilityPath) string {
+	if len(paths) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\n**Checked reachability witnesses**\n\nThese selected paths establish no other reachable behavior or action availability. Complete numbered paths are in the saved record.\n\n")
+	b.WriteString("| Witness | Locked wording | Original bounds | Path |\n| :-- | :-- | :-- | :-- |\n")
+	for _, p := range paths {
+		fmt.Fprintf(&b, "| %s | %s | %s | %d states |\n", TableLiteral(p.Name), TableLiteral(p.Says), TableLiteral(displayBounds(p.Source.Config.Constants)), len(p.States))
+	}
+	b.WriteByte('\n')
+	return b.String()
+}
+
 func PathsSVG(paths []ReachabilityPath) (string, error) {
 	if err := validateSVGText(reflect.ValueOf(paths)); err != nil {
 		return "", err

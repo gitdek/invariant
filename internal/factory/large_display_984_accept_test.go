@@ -18,7 +18,7 @@ func TestLargeDisplay984PublicationAndRecovery(t *testing.T) {
 		reader603Workspace(t, ws)
 		reader603Write(t, filepath.Join(ws, "proposal.json"), strings.Replace(reader603Draft, `"Limit":"2"`, `"Limit":"501"`, 1))
 		view := reader944PartitionView(502)
-		mode, label := "paths_only", "paths only"
+		mode, label := "paths_only", "nothing to show"
 		if smaller {
 			view = strings.Replace(view, `"version":1`, `"version":1,"display_bounds":{"Limit":"2"}`, 1)
 			mode, label = "smaller_bound", "smaller-bound chart"

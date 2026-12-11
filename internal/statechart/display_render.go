@@ -16,6 +16,9 @@ func displayBounds(bounds map[string]string) string {
 }
 
 func (d *Display) Label() string {
+	if !d.Drawable() {
+		return "nothing to show"
+	}
 	if d.Mode == "smaller_bound" {
 		return "smaller-bound chart"
 	}
@@ -32,6 +35,9 @@ func scopeLines(name string, s DisplayScope) []string {
 
 func (d *Display) Lines() []string {
 	out := []string{"Display mode: " + d.Label(), d.Reason}
+	if !d.Drawable() {
+		out = append(out, "There are no witness or known-bug entries to show in paths only mode.")
+	}
 	out = append(out, scopeLines("Original", d.Original)...)
 	out = append(out, scopeLines("Display", d.Shown)...)
 	out = append(out, "Original module: "+d.Source.Module, "Original TLC: "+d.Source.TLC,
@@ -58,10 +64,11 @@ func (d *Display) markdown(compact bool) string {
 			b.WriteString(d.Chart.Markdown())
 		}
 	}
-	b.WriteString(PathsMarkdown(d.Paths))
 	if compact {
+		b.WriteString(CompactPathsMarkdown(d.Paths))
 		b.WriteString(CompactBugPathsMarkdown(d.BugPaths))
 	} else {
+		b.WriteString(PathsMarkdown(d.Paths))
 		b.WriteString(BugPathsMarkdown(d.BugPaths))
 	}
 	return b.String()
@@ -128,4 +135,78 @@ func (s ComparisonSnapshot) displayLines() []string {
 	out := []string{"Display mode: full chart"}
 	out = append(out, scopeLines("Original", scope)...)
 	return append(out, scopeLines("Display", scope)...)
+}
+
+// PreviousDisplaySVG is only for validating receipts drawn before #1005.
+// Empty displays used the paths-only label and had no additional empty note.
+func (c *Comparison) PreviousDisplaySVG() (string, error) {
+	if (c.Baseline.Display == nil || c.Baseline.Display.Drawable()) &&
+		(c.Candidate.Display == nil || c.Candidate.Display.Drawable()) {
+		return c.SVG()
+	}
+	if err := c.Validate(); err != nil {
+		return "", err
+	}
+	lines := c.reportLines()
+	at := 2 + len(c.Qualifications())
+	old := append([]string(nil), lines[:at]...)
+	for _, s := range []ComparisonSnapshot{c.Baseline, c.Candidate} {
+		old = append(old, lines[at:at+5]...)
+		at += 5
+		n := len(s.displayLines())
+		if s.Display != nil && !s.Display.Drawable() {
+			old = append(old, "Display mode: paths only", s.Display.Reason)
+			old = append(old, lines[at+3:at+n]...)
+		} else {
+			old = append(old, lines[at:at+n]...)
+		}
+		at += n
+		n = len(s.Includes) + 1 + len(s.Lock.Bounds)
+		if s.Limitation != nil {
+			n++
+		}
+		old = append(old, lines[at:at+n]...)
+		at += n
+	}
+	old = append(old, lines[at:]...)
+	report, err := TextSVG(old)
+	if err != nil {
+		return "", err
+	}
+	parts := []string{report}
+	if c.Volume() != nil {
+		paths, err := c.BugPathsSVG()
+		if err != nil {
+			return "", err
+		}
+		if paths == "" {
+			return report, nil
+		}
+		return StackSVG(report, paths)
+	}
+	// An empty display implies unavailable deltas. The other side may still
+	// have a full chart, whose comparison identity must remain in the image.
+	for i, s := range []ComparisonSnapshot{c.Candidate, c.Baseline} {
+		var svg string
+		var err error
+		switch {
+		case s.Display != nil:
+			svg, err = s.Display.SVG()
+		case s.Chart != nil:
+			side := "candidate"
+			if i == 1 {
+				side = "baseline"
+			}
+			svg, err = s.Chart.svg(&comparisonSVG{side: side, name: s.Name})
+		case s.Limitation != nil && len(s.Limitation.BugPaths) > 0:
+			svg, err = s.Limitation.SVG()
+		}
+		if err != nil {
+			return "", err
+		}
+		if svg != "" {
+			parts = append(parts, svg)
+		}
+	}
+	return StackSVG(parts...)
 }

@@ -46,6 +46,20 @@ type ReaderPresentation struct {
 	SVG         string `json:"svg,omitempty"`
 }
 
+// The checked outcome and label determine the additive wire flag. Keep the
+// presentation's Go shape compatible with existing receipt readers.
+func (p ReaderPresentation) emptyDisplay() bool {
+	return p.Status == "paths_only" && strings.HasPrefix(p.Message, "nothing to show.")
+}
+
+func (p ReaderPresentation) MarshalJSON() ([]byte, error) {
+	type presentation ReaderPresentation
+	return json.Marshal(struct {
+		presentation
+		EmptyDisplay bool `json:"empty_display,omitempty"`
+	}{presentation(p), p.emptyDisplay()})
+}
+
 // PosterLinks draw a checked chart for people to read: an animated poster,
 // and the same poster without motion for readers who prefer reduced motion.
 // The presentation's SVG stays the complete evidence image.
@@ -400,7 +414,7 @@ func (e readerEvidence) check(comparison *readerComparisonPresentation) (status,
 		if display.Comparison == nil {
 			// A damaged comparison's diagnostic stays visible beside the
 			// final model's own outcome.
-			if len(e.Artifacts.SVG) != 0 && !readerCompanionMatches(&display, e.Artifacts.SVG, diagnostic != nil) {
+			if len(e.Artifacts.SVG) != 0 && !readerCompanionMatches(&wire, e.Artifacts.SVG, diagnostic != nil) {
 				return bad("artifact_mismatch", "The archived SVG differs from the native renderer's final outcome.")
 			}
 			return bad(code, message)
@@ -409,7 +423,7 @@ func (e readerEvidence) check(comparison *readerComparisonPresentation) (status,
 		if err != nil {
 			return bad("reader_render", err.Error())
 		}
-		if !bytes.Equal(e.Artifacts.SVG, []byte(svg)) {
+		if !bytes.Equal(e.Artifacts.SVG, []byte(svg)) && !readerCompanionMatches(&wire, e.Artifacts.SVG, diagnostic != nil) {
 			return bad("artifact_mismatch", "The archived comparison SVG differs from the native renderer.")
 		}
 		if comparisonMessage != "" {
@@ -469,7 +483,7 @@ func (e readerEvidence) check(comparison *readerComparisonPresentation) (status,
 		if err != nil {
 			return bad("reader_render", err.Error())
 		}
-		if !readerCompanionMatches(&display, e.Artifacts.SVG, diagnostic != nil) {
+		if !bytes.Equal(e.Artifacts.SVG, []byte(svg)) && !readerCompanionMatches(&wire, e.Artifacts.SVG, diagnostic != nil) {
 			return bad("artifact_mismatch", "Archived display differs from the checked reader.")
 		}
 		return d.Mode, readerDisplayMessage(d, rr.Limitation), svg
@@ -487,7 +501,7 @@ func (e readerEvidence) check(comparison *readerComparisonPresentation) (status,
 			if err != nil {
 				return bad("reader_render", err.Error())
 			}
-			if !readerCompanionMatches(&display, e.Artifacts.SVG, diagnostic != nil) {
+			if !bytes.Equal(e.Artifacts.SVG, []byte(svg)) && !readerCompanionMatches(&wire, e.Artifacts.SVG, diagnostic != nil) {
 				return bad("artifact_mismatch", "Archived independent paths differ from the checked reader.")
 			}
 			if comparisonMessage != "" {
@@ -509,7 +523,7 @@ func (e readerEvidence) check(comparison *readerComparisonPresentation) (status,
 	if err != nil {
 		return bad("reader_render", "Reader generation failed: "+err.Error())
 	}
-	if !bytes.Equal(e.Artifacts.SVG, []byte(svg)) && (diagnostic == nil || !readerCompanionMatches(rr, e.Artifacts.SVG, true)) {
+	if !bytes.Equal(e.Artifacts.SVG, []byte(svg)) && !readerCompanionMatches(&wire, e.Artifacts.SVG, diagnostic != nil) {
 		return bad("artifact_mismatch", "The archived SVG does not match the shared native renderer's complete checked result. Verify again with the current renderer.")
 	}
 	message = readerChartMessage
@@ -532,12 +546,22 @@ func readerCompanionMatches(r *verify.Reader, archived []byte, fallback bool) bo
 	if svg, err := r.SVG(); err == nil && bytes.Equal(archived, []byte(svg)) {
 		return true
 	}
+	if svg, err := r.PreviousDisplaySVG(); err == nil && bytes.Equal(archived, []byte(svg)) {
+		return true
+	}
 	if !fallback {
 		return false
 	}
 	final := *r
-	final.Comparison, final.ComparisonDiagnostic = nil, nil
+	final.Comparison, final.ComparisonDiagnostic, final.ComparisonRef = nil, nil, nil
 	if svg, err := final.SVG(); err == nil && svg != "" && bytes.Equal(archived, []byte(svg)) {
+		return true
+	}
+	got, ok := readerStack(archived)
+	if !ok {
+		return false
+	}
+	if final.Display != nil && readerArchivedDisplayMatches(&final, got) {
 		return true
 	}
 	// Use the shared renderer to obtain the title and complete final panel,
@@ -552,8 +576,7 @@ func readerCompanionMatches(r *verify.Reader, archived []byte, fallback bool) bo
 	if !ok {
 		return false
 	}
-	got, ok := readerStack(archived)
-	if !ok || !sameReaderJSON(got.root, want.root) || got.width < want.width ||
+	if !sameReaderJSON(got.root, want.root) || got.width < want.width ||
 		(len(got.panels) != len(want.panels) && len(got.panels) != len(want.panels)+1) {
 		return false
 	}
@@ -566,11 +589,193 @@ func readerCompanionMatches(r *verify.Reader, archived []byte, fallback bool) bo
 	return true
 }
 
+// Before #1005 the final display was a separate, untitled last panel. A
+// shared display instead occupies the candidate slot of the comparison's
+// nested stack. Check the entire drawing there against independent final
+// evidence, including geometry, labels and reports, even if neither optional
+// comparison record can be used. No archived panel is served directly.
+func readerArchivedDisplayMatches(final *verify.Reader, got readerSVGStack) bool {
+	if !final.Display.Drawable() {
+		if len(got.panels) != 2 {
+			return false
+		}
+		comparison, ok := readerNestedStack(got, 1)
+		return ok && readerEmptyCandidateMatches(final, comparison)
+	}
+	note, err := statechart.TextSVG([]string{"Unavailable"})
+	if err != nil {
+		return false
+	}
+	for _, shared := range []bool{false, true} {
+		svg, err := final.SVG()
+		if shared {
+			svg, err = final.Display.SVG()
+		}
+		if err != nil {
+			continue
+		}
+		svg, err = statechart.StackSVG(note, svg)
+		if err != nil {
+			continue
+		}
+		want, ok := readerStack([]byte(svg))
+		if !ok {
+			continue
+		}
+		panels := got
+		if shared {
+			if len(got.panels) != 2 {
+				continue
+			}
+			panels, ok = readerNestedStack(got, 1)
+			if !ok {
+				continue
+			}
+		} else if len(got.panels) == 3 {
+			// The old third panel followed a nested comparison. A current
+			// diagnostic's final title is not an optional comparison panel.
+			if _, ok := readerNestedStack(got, 1); !ok {
+				// A comparison over its combined budget drew only its report.
+				if _, ok := readerComparisonReport(got, 1); !ok {
+					continue
+				}
+			}
+		}
+		if len(panels.panels) < 2 || len(panels.panels) > 3 ||
+			!sameReaderJSON(panels.root, want.root) || panels.width < want.width {
+			continue
+		}
+		at := len(panels.panels) - 1
+		if shared {
+			at = 1
+		}
+		if sameReaderJSON(panels.panels[at], want.panels[1]) && panels.panelHeight(at) == want.panelHeight(1) {
+			return true
+		}
+	}
+	return false
+}
+
+// An empty shared display lives in the comparison's report rather than a
+// drawing panel. Recover its literal text blocks, then verify the whole native
+// layout before matching the candidate's identities and complete display note.
+func readerEmptyCandidateMatches(final *verify.Reader, comparison readerSVGStack) bool {
+	if len(comparison.panels) > 2 {
+		return false
+	}
+	lines, ok := readerComparisonReport(comparison, 0)
+	if !ok {
+		return false
+	}
+	note := final.Display.Lines()
+	previous := append([]string{"Display mode: paths only", final.Display.Reason}, note[3:]...)
+	for i, line := range lines {
+		if !strings.HasPrefix(line, "Candidate: ") || i+5 > len(lines) ||
+			lines[i+1] != "Model: "+final.Inputs.Model || lines[i+2] != "View: "+final.Inputs.View {
+			continue
+		}
+		for _, expected := range [][]string{note, previous} {
+			if i+5+len(expected) <= len(lines) && slices.Equal(lines[i+5:i+5+len(expected)], expected) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func readerComparisonReport(stack readerSVGStack, at int) ([]string, bool) {
+	var lines []string
+	var line strings.Builder
+	inText := false
+	for _, token := range stack.panels[at] {
+		switch el := token.(type) {
+		case xml.StartElement:
+			if el.Name.Local == "text" {
+				inText = true
+				line.Reset()
+			}
+		case xml.EndElement:
+			if el.Name.Local == "text" {
+				lines = append(lines, line.String())
+				inText = false
+			}
+		case xml.CharData:
+			if inText {
+				line.Write(el)
+			}
+		}
+	}
+	if len(lines) < 2 || lines[0] != "Proposal comparison" {
+		return nil, false
+	}
+	svg, err := statechart.TextSVG(lines)
+	if err != nil {
+		return nil, false
+	}
+	svg, err = statechart.StackSVG(svg)
+	if err != nil {
+		return nil, false
+	}
+	want, ok := readerStack([]byte(svg))
+	if !ok || !sameReaderJSON(stack.root, want.root) || stack.width < want.width ||
+		!sameReaderJSON(stack.panels[at], want.panels[0]) || stack.panelHeight(at) != want.height {
+		return nil, false
+	}
+	return lines, true
+}
+
 type readerSVGStack struct {
 	root          xml.StartElement
 	width, height float64
 	y             []float64
 	panels        [][]xml.Token
+}
+
+func (s readerSVGStack) panelHeight(i int) float64 {
+	if i+1 < len(s.y) {
+		return s.y[i+1] - s.y[i]
+	}
+	return s.height - s.y[i]
+}
+
+// StackSVG removes nested roots. Reintroduce the native envelope with the
+// parent's dimensions so the same strict parser can check a nested stack.
+func readerNestedStack(s readerSVGStack, i int) (readerSVGStack, bool) {
+	root := s.root.Copy()
+	root.Name.Space = ""
+	for j, a := range root.Attr {
+		switch a.Name.Local {
+		case "width":
+			root.Attr[j].Value = fmt.Sprint(s.width)
+		case "height":
+			root.Attr[j].Value = fmt.Sprint(s.panelHeight(i))
+		case "viewBox":
+			root.Attr[j].Value = fmt.Sprintf("0 0 %g %g", s.width, s.panelHeight(i))
+		}
+	}
+	var b bytes.Buffer
+	e := xml.NewEncoder(&b)
+	if e.EncodeToken(root) != nil {
+		return readerSVGStack{}, false
+	}
+	for _, token := range s.panels[i] {
+		switch el := token.(type) {
+		case xml.StartElement:
+			el = el.Copy()
+			el.Name.Space = ""
+			token = el
+		case xml.EndElement:
+			el.Name.Space = ""
+			token = el
+		}
+		if e.EncodeToken(token) != nil {
+			return readerSVGStack{}, false
+		}
+	}
+	if e.EncodeToken(root.End()) != nil || e.Flush() != nil {
+		return readerSVGStack{}, false
+	}
+	return readerStack(b.Bytes())
 }
 
 // Accept only the native stack envelope. Normalize its generated panel IDs,
@@ -615,7 +820,7 @@ func readerStack(data []byte) (readerSVGStack, bool) {
 	for {
 		t, err := d.Token()
 		if err == io.EOF {
-			return s, closed && len(s.panels) >= 2
+			return s, closed && len(s.panels) >= 1
 		}
 		if err != nil || closed {
 			return s, false

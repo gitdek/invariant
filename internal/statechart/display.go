@@ -93,7 +93,13 @@ func ViewRefusal(err error) bool {
 // ReadDisplay makes at most one independent exploration at requested bounds.
 // The ordinary reader performs the invariant replay and all view checks.
 func ReadDisplay(ctx context.Context, runner GraphDumper, dir, module string, lock project.Lock, view []byte, d *Display, try bool) (*Display, error) {
+	if cause := context.Cause(ctx); cause != nil {
+		return nil, cause
+	}
 	if _, err := parseView(ctx, view); err != nil {
+		if cause := context.Cause(ctx); cause != nil {
+			return nil, cause
+		}
 		return nil, err
 	}
 	raw, bounds, why := requestedDisplay(view, module, lock)
@@ -120,7 +126,7 @@ func ReadDisplay(ctx context.Context, runner GraphDumper, dir, module string, lo
 		}
 		switch {
 		case err != nil:
-			why = "Display exploration unavailable: " + err.Error()
+			why = "Display exploration unavailable."
 		case limitation != nil:
 			why = "Display exploration unavailable: " + limitation.Description()
 		case chart != nil:
