@@ -43,6 +43,7 @@ type Preview struct {
 // only changes that pass the factory's existing writer/comment/option checks.
 // The agent can select one of these through revised, but cannot authorize one.
 type CheckContext struct {
+	Issue            *IssueText                     `json:"issue,omitempty"`
 	Baseline         *statechart.ComparisonSnapshot `json:"baseline,omitempty"`
 	BaselineViewPath string                         `json:"baseline_view_path,omitempty"`
 	ParentPlan       int                            `json:"parent_plan,omitempty"`
@@ -67,6 +68,9 @@ var checkContexts sync.Map
 
 func (r Request) CheckContext() CheckContext {
 	c := CheckContext{ParentPlan: r.ParentPlan, Choices: map[string]string{}, Revisions: slices.Clone(r.RevisionChoices)}
+	if r.Repo != "" || r.Issue != 0 || r.Title != "" || r.Body != "" || len(r.Thread) > 0 {
+		c.Issue = &IssueText{Body: r.Body, Thread: slices.Clone(r.Thread)}
+	}
 	if r.Plumbing != "" {
 		c.Planning = "plumbing"
 	}
@@ -267,6 +271,9 @@ func (p *Proposal) checkPreviews(ctx context.Context, tc toolchain.Toolchain, c 
 			}
 			if err == nil {
 				err = previewInput(f, o, choices)
+			}
+			if err == nil {
+				err = errors.Join(v.Model.validateMistakes(), v.Model.checkMistakes(c.Issue))
 			}
 			if err == nil {
 				err = v.check(ctx, tc, c.Amended, c.Language)

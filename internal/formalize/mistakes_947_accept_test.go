@@ -209,7 +209,7 @@ func TestMistakeCheckAndFinalValidation947(t *testing.T) {
 			return synth.Usage{}, nil
 		}}
 		out := t.TempDir()
-		res, err := (formalize.Formalizer{Backend: a, Toolchain: tc, CheckRuns: 4}).Formalize(t.Context(), formalize.Request{Repo: "o/r", Issue: 947, Title: "Record mistakes"}, out)
+		res, err := (formalize.Formalizer{Backend: a, Toolchain: tc, CheckRuns: 4}).Formalize(t.Context(), formalize.Request{Repo: "o/r", Issue: 947, Title: "Record mistakes", Body: "Mistakes worth guarding against:\n\n- Advancing at the wrong moment."}, out)
 		if err != nil || res == nil {
 			t.Fatalf("formalizer: %v", err)
 		}

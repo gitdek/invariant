@@ -1996,6 +1996,11 @@
   // person ratifies from it. Each sentence gets a line of its own. The
   // words and the spaces between them stay as they came.
   const sentences = (text) => String(text || "").replace(/([.!?])\s+(?=[A-Z\[`"“(])/g, "$1\n").split("\n").filter(Boolean);
+  function mistakeRecord(p) {
+    const rows = p?.mistakes || [];
+    if (!rows.length) return "";
+    return `<details class="mistake-record"><summary>Listed mistakes (${rows.length})</summary><p>Before ratifying or choosing, review each bug's modeled step and moment and every reason for planting none.</p><ol>${rows.map((m) => `<li><p>${esc(m.says)}</p><p>${m.bugs?.length ? `Bugs: ${m.bugs.map((name) => `<code>${esc(name)}</code>`).join(", ")}` : `No bug planted: ${esc(m.reason)}`}</p></li>`).join("")}</ol></details>`;
+  }
   function proposalText(w, repo, who) {
     const n = (w.statements || []).length, name = `<strong>${esc(w.name)}</strong>`;
     // A plumbing plan is tested, not proved (D-0105).
@@ -2245,10 +2250,10 @@
     } else if (w.kind === "forks") {
       body = (w.forks || []).map((q) => `<p class="ask"><b>${esc(q.id)}</b>${esc(q.question)}</p><div class="opts">${(q.options || []).map((o) => {
         const c = `/invariant choose ${q.id} ${o.id}`;
-        return `<div class="alternative"><button class="opt" type="button" data-cmd="${esc(c)}" data-gh="${esc(gh(c))}" title="Click to copy ${esc(c)}. Shift-click copies it as a gh command."><span class="id">${esc(o.id)}</span><span>${esc(o.says)}</span><span class="cp">copy</span></button>${o.reader ? readerEvidence({reader: o.reader, name: `${q.id}/${o.id}`, posters: o.posters}) : ""}</div>`;
+        return `<div class="alternative"><button class="opt" type="button" data-cmd="${esc(c)}" data-gh="${esc(gh(c))}" title="Click to copy ${esc(c)}. Shift-click copies it as a gh command."><span class="id">${esc(o.id)}</span><span>${esc(o.says)}</span><span class="cp">copy</span></button>${mistakeRecord(o.preview?.model)}${o.reader ? readerEvidence({reader: o.reader, name: `${q.id}/${o.id}`, posters: o.posters}) : ""}</div>`;
       }).join("")}</div>`).join("") + `<div class="cmds">${takes(w, "revise") ? cmd("/invariant revise") : ""}${open}</div>`;
     } else if (w.kind === "proposal") {
-      body = `${proposalText(w, repo, "a person")}${said(w)}${w.reader ? readerEvidence({reader: w.reader, name: w.name, posters: w.posters}) : ""}
+      body = `${proposalText(w, repo, "a person")}${said(w)}${mistakeRecord(w.proposal)}${w.reader ? readerEvidence({reader: w.reader, name: w.name, posters: w.posters}) : ""}
         <div class="cmds">${cmd(`/invariant ratify ${w.hash}`, true)}${takes(w, "revise") ? cmd("/invariant revise") : ""}${open}</div>`;
     } else if (w.kind === "closed") {
       body = `${w.now && w.now.state !== "closed" ? nowText(w, repo) : ""}<p class="ask">${closedText(w, repo)}</p>
@@ -2347,7 +2352,7 @@
       const forks = w.forks || [];
       body = forks.map((q) => `<p class="ask"><b>${esc(q.id)}</b>${esc(q.question)}</p><div class="opts">${(q.options || []).map((o) => {
         const on = a.chosen[q.id] === o.id;
-        return `<div class="alternative"><button class="opt pick${on ? " chosen" : ""}" type="button" aria-pressed="${on}" data-act-key="${esc(key)}" data-act-pick="${esc(q.id)} ${esc(o.id)}"><span class="id">${esc(o.id)}</span><span>${esc(o.says)}</span><span class="cp">${on ? "chosen" : "choose"}</span></button>${o.reader ? readerEvidence({reader: o.reader, name: `${q.id}/${o.id}`, posters: o.posters}) : ""}</div>`;
+        return `<div class="alternative"><button class="opt pick${on ? " chosen" : ""}" type="button" aria-pressed="${on}" data-act-key="${esc(key)}" data-act-pick="${esc(q.id)} ${esc(o.id)}"><span class="id">${esc(o.id)}</span><span>${esc(o.says)}</span><span class="cp">${on ? "chosen" : "choose"}</span></button>${mistakeRecord(o.preview?.model)}${o.reader ? readerEvidence({reader: o.reader, name: `${q.id}/${o.id}`, posters: o.posters}) : ""}</div>`;
       }).join("")}</div>`).join("");
       const picked = forks.filter((q) => a.chosen[q.id]);
       const lines = picked.map((q) => `/invariant choose ${q.id} ${a.chosen[q.id]}`).join("\n");
@@ -2356,7 +2361,7 @@
         : `<button class="cmd act primary" type="button" disabled>Choose ${forks.length === 1 ? "an answer" : `all ${forks.length}`} to post</button>`;
       if (takes(w, "revise")) actions += ask("Draft again instead", "/invariant revise");
     } else if (w.kind === "proposal") {
-      body = `${proposalText(w, repo, "you")}${said(w)}${w.reader ? readerEvidence({reader: w.reader, name: w.name, posters: w.posters}) : ""}`;
+      body = `${proposalText(w, repo, "you")}${said(w)}${mistakeRecord(w.proposal)}${w.reader ? readerEvidence({reader: w.reader, name: w.name, posters: w.posters}) : ""}`;
       // A plan is ratified as a plan. Its hash is in the question that follows.
       actions = ask(w.plan || w.issuePlan ? "Ratify this plan" : `Ratify ${w.hash}`, `/invariant ratify ${w.hash}`, true) + (takes(w, "revise") ? ask("Draft again", "/invariant revise") : "");
     } else if (w.kind === "closed") {
