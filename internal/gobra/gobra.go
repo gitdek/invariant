@@ -103,7 +103,8 @@ var PackageTimeout = 19*time.Minute + 30*time.Second
 //
 // Run is the only place Invariant starts Gobra, so it reads every file it
 // would give Gobra first, and refuses the package if one passes Gobra
-// options (optionsMark) or supplies assumptions (#974). Then Gobra never
+// options (optionsMark), supplies assumptions (#974), differs from the Go
+// the sandbox builds, or is excluded by that build (#991). Then Gobra never
 // runs: no container starts, the result names every refused site, and
 // every function is one Gobra never saw.
 func Run(ctx context.Context, image, dir string, overflow bool) (Result, error) {
@@ -250,16 +251,29 @@ func HasHeader(src string) bool {
 const optionsMark = "##("
 
 // sourceRefusals reads each of files, the ones Run gives Gobra, and refuses
-// every line that holds optionsMark and every assumption in its syntax.
+// options, assumptions, changes to executable Go and build exclusions.
 func sourceRefusals(dir string, files []string) ([]string, error) {
-	var refused []string
+	contents := make(map[string][]byte)
 	for _, f := range files {
 		b, err := os.ReadFile(filepath.Join(dir, f))
 		if err != nil {
 			return nil, err
 		}
+		contents[f] = b
+	}
+	calls := packageGhostCalls(contents)
+	var refused []string
+	for _, f := range files {
+		b := contents[f]
 		refused = append(refused, inFileOptions(f, b)...)
-		refused = append(refused, assumptionRefusals(f, b)...)
+		assumptions := assumptionRefusals(f, b)
+		refused = append(refused, assumptions...)
+		// Preserve the existing diagnostics for source already refused by
+		// the assumption reader, including its lexical ambiguity refusals.
+		if len(assumptions) == 0 {
+			refused = append(refused, sourceEquivalence(f, b, calls[f])...)
+		}
+		refused = append(refused, buildRefusals(dir, f)...)
 	}
 	return refused, nil
 }

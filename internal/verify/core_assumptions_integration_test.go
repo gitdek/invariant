@@ -186,6 +186,91 @@ func Test974CleanRealGateKeepsCodeAndReceipt(t *testing.T) {
 	}
 }
 
+func Test991GhostAssignmentsPassPinnedGobra(t *testing.T) {
+	src := gobra.Header + "\npackage p\n" + `
+func Block991() {
+    /*@ ghost var q int; q = 1; assert q == 1; @*/
+}
+func Line991() {
+    // @ ghost var q int
+    n := 1
+    // @ q = n
+    // @ assert q == 1
+    _ = n
+}
+`
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "core.go"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r, err := gobra.Run(t.Context(), toolchain.GobraImage, dir, true)
+	if err != nil || !r.Passed || !r.Overflow || len(r.Functions) != 2 || len(r.Unverified) != 0 {
+		t.Fatalf("valid ghost assignments failed pinned Gobra: %+v, %v", r, err)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "core.go"))
+	if err != nil || string(got) != src {
+		t.Fatalf("verification changed its source: %q, %v", got, err)
+	}
+}
+
+func Test991SourceChangesFailTheRealGate(t *testing.T) {
+	for _, tc := range []struct {
+		name, addition string
+		offset         int
+	}{
+		{"hidden function", "/* note @*/\n// @ ensures res == 2\nfunc Probe991() (res int) { return 1 }\n/* done */", 2},
+		{"hidden assignment", "// @ ensures res == 1\nfunc Probe991() (res int) {\nres = 1 /* first @*/\nres = 2\n/* done */\nreturn\n}", 3},
+		{"added expression", "// @ ensures res == 2\nfunc Probe991() (res int) {\nres = 1 // @ + 1\nreturn\n}", 2},
+		{"assertion consumes call", "// @ requires x != 0\n// @ decreases\n// @ pure\nfunc div991(x int) int { return 1 / x }\nfunc Probe991() {\n/*@ assert true || 0 == @*/ div991(0)\n}", 5},
+		{"decreases consumes call", "// @ requires x != 0\n// @ decreases\n// @ pure\nfunc div991(x int) int { return 1 / x }\nfunc Probe991() {\n/*@ decreases @*/ div991(0)\nfor false {}\n}", 5},
+		{"switch ending", "// @ decreases\n// @ pure\nfunc choose991() bool { return false }\n// @ ensures res == 2\nfunc Probe991() (res int) {\nswitch choose991() // @\n{\ncase false: return 2\ndefault: return 1\n}\n}", 5},
+		{"statement ending", "func Probe991() (res int) {\nres = 1 // @\nres++\nreturn\n}", 1},
+		{"added pure implementation", "// @ decreases\n// @ pure func implementation991() int { return 2 }\n// @ ensures res == 2\nfunc Probe991() (res int) { return implementation991() }", 0},
+		{"excluded core", "// @ ensures res == 2\nfunc Probe991() (res int) { return 2 }", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir, file, line := coreAssumptionExample(t, false, tc.addition)
+			if tc.name == "added pure implementation" {
+				plain := "package twophase\nfunc implementation991() int { return 1 }\n"
+				if err := os.WriteFile(filepath.Join(dir, "twophase", "runtime.go"), []byte(plain), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.name == "excluded core" {
+				path := filepath.Join(dir, "twophase", file)
+				src, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				plain := strings.ReplaceAll(string(src), gobra.Header, "// ordinary Go")
+				plain = strings.ReplaceAll(plain, "func Probe991() (res int) { return 2 }", "func Probe991() (res int) { return 1 }")
+				if err := os.WriteFile(filepath.Join(dir, "twophase", "runtime.go"), []byte(plain), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, append([]byte("//go:build ignore\n\n"), src...), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				line = 1
+			}
+			r := coreAssumptionGate(t, dir)
+			if r.Passed || r.Code == nil || r.Code.Passed || r.CodeAssurance() != "tested against the model" {
+				t.Fatalf("changed source supported proof: %s", verify.Feedback(r))
+			}
+			where := fmt.Sprintf("%s:%d:", file, line+tc.offset)
+			if len(r.Code.Errors) != 1 || !strings.Contains(r.Code.Errors[0], where) || !strings.Contains(r.Code.Errors[0], "before Gobra runs") {
+				t.Fatalf("want refusal at %s, got %q", where, r.Code.Errors)
+			}
+			if len(r.Code.Functions) != 0 || len(r.Code.Contracts) != 0 || r.Code.Overflow || len(r.Code.Members) != 0 || len(r.Code.Unverified) == 0 {
+				t.Fatalf("refusal retained proof evidence: %+v", r.Code)
+			}
+			if !strings.Contains(receipt.Markdown(r), where) || !strings.Contains(verify.Feedback(r), where) {
+				t.Fatal("receipt or feedback lost the refusal")
+			}
+		})
+	}
+}
+
 // A canceled context lets the real Run path read its selected source but
 // cannot start Docker. A clean scan reaches cancellation; a refusal returns
 // a failed result before reaching the process runner.
@@ -250,6 +335,13 @@ func Test974GobraSourceMatchesPinnedUnparse(t *testing.T) {
 		cases[i].source = "func Probe974() {\n" + cases[i].source + "\n}\n"
 	}
 	cases = append(cases,
+		sourceCase{"assertion consumes call", "// @ requires x != 0\n// @ decreases\n// @ pure\nfunc div974(x int) int { return 1 / x }\nfunc Probe974() { /*@ assert true || 0 == @*/ div974(0) }", nil},
+		sourceCase{"decreases consumes call", "// @ requires x != 0\n// @ decreases\n// @ pure\nfunc div974(x int) int { return 1 / x }\nfunc Probe974() { /*@ decreases @*/ div974(0)\nfor false {} }", nil},
+		sourceCase{"terminated assertion", "func Probe974() { /*@ assert true; @*/ Probe974() }", nil},
+		sourceCase{"ghost variable assignment", "func Probe974() { /*@ ghost var q int; q = 1; assert q == 1; @*/ }", nil},
+		sourceCase{"separate ghost assignment", "func Probe974() {\n// @ ghost var q int\nn := 1\n// @ q = n\n// @ assert q == 1\n_ = n\n}", nil},
+		sourceCase{"inline ghost lists", "func identity974(x int /*@, ghost q int @*/) (r int /*@, ghost g int @*/) { return x /*@, q @*/ }\nfunc Probe974() { var n int; /*@ ghost var g int; @*/ n /*@, g @*/ = identity974(1 /*@, 2 @*/); _ = n }", nil},
+		sourceCase{"prefix ghost lists", "func identity974(/*@ ghost q int, @*/ x int) (r int) { return x }\nfunc Probe974() { _ = identity974(/*@ 2, @*/ 1) }", nil},
 		sourceCase{"inline interface pure", "type I interface { /*@ pure @*/ F() bool }\nfunc Probe974() {}", []string{"bodyless interface member"}},
 		sourceCase{"interface specifications", "type I interface { /*@ requires ready(); ensures ready(); decreases 0; pure @*/ F() bool }\nfunc Probe974() {}", []string{"bodyless interface member"}},
 		sourceCase{"interface physical lines", "type I interface {\r\n//\n@ pure\r\nF() bool\r\n}\r\nfunc Probe974() {}", []string{"bodyless interface member"}},
@@ -266,8 +358,12 @@ func Test974GobraSourceMatchesPinnedUnparse(t *testing.T) {
 			const original = "// Original974: the input, not the parsed program\n"
 			src := original + "package p\n" + tc.source + "\n"
 			forms := coreAssumptionForms(t, src)
-			if !reflect.DeepEqual(forms, tc.forms) {
-				t.Fatalf("reader found %q, want %q", forms, tc.forms)
+			want := tc.forms
+			if tc.name == "joined identifier" || tc.name == "rewritten strings" || tc.name == "assertion consumes call" || tc.name == "decreases consumes call" {
+				want = []string{"Gobra's rewrite changes executable Go tokens or statement endings"}
+			}
+			if !reflect.DeepEqual(forms, want) {
+				t.Fatalf("reader found %q, want %q", forms, want)
 			}
 			// The pinned Gobra writes its unparse beside the input, as
 			// p.go.unparsed, so the input's directory must be writable.
@@ -284,7 +380,8 @@ func Test974GobraSourceMatchesPinnedUnparse(t *testing.T) {
 			if err != nil {
 				t.Fatalf("pinned Gobra no longer parses %s: %v\n%s", tc.name, err, out)
 			}
-			// The reader must lex exactly the text Gobra's rewrites produce.
+			// Rewrite fidelity is separate from source equivalence. Even
+			// a faithful rewrite must be refused when it changes Go.
 			gobrafied, err := os.ReadFile(filepath.Join(dir, "p.go.gobrafied"))
 			if err != nil {
 				t.Fatalf("pinned Gobra wrote no rewritten source: %v\n%s", err, out)
@@ -320,8 +417,8 @@ func Test974GobraSourceMatchesPinnedUnparse(t *testing.T) {
 				t.Fatalf("pinned Gobra supplied no unparse:\n%s", out)
 			}
 			for _, parsed := range unparsed {
-				if got := coreAssumptionForms(t, parsed); !reflect.DeepEqual(got, forms) {
-					t.Fatalf("scanner and pinned Gobra disagree: source %q, unparse %q\n%s", forms, got, parsed)
+				if got := coreAssumptionForms(t, parsed); !reflect.DeepEqual(got, tc.forms) {
+					t.Fatalf("scanner and pinned Gobra disagree on assumptions: want %q, unparse %q\n%s", tc.forms, got, parsed)
 				}
 			}
 		})
