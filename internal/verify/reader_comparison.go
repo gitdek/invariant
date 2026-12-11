@@ -152,7 +152,7 @@ func (r *Reader) ComparisonNotes() []string {
 	}
 	out := []string{"Retained proposal comparison; final-model evidence is computed independently.",
 		"Final model: " + r.Inputs.Model, "Final view: " + r.Inputs.View}
-	if r.Inputs.Model != r.Comparison.CandidateIdentity.ModelSHA256 || r.Inputs.View != r.Comparison.CandidateIdentity.ViewSHA256 || !sameComparisonIncludes(r.Inputs.Includes, r.Comparison.CandidateIdentity.Includes) {
+	if r.Inputs.Module != r.Comparison.Candidate.Module || r.Inputs.Model != r.Comparison.CandidateIdentity.ModelSHA256 || r.Inputs.View != r.Comparison.CandidateIdentity.ViewSHA256 || !sameComparisonIncludes(r.Inputs.Includes, r.Comparison.CandidateIdentity.Includes) {
 		out = append(out, "Final source identities differ from the retained proposal comparison. Its candidate chart describes the proposed source, not the synthesized final model.")
 	}
 	return append(out, r.Comparison.Qualifications()...)
@@ -163,15 +163,43 @@ func sameComparisonIncludes(a, b map[string]string) bool {
 		return false
 	}
 	for k, v := range a {
-		if b[k] != v {
+		if other, ok := b[k]; !ok || other != v {
 			return false
 		}
 	}
 	return true
 }
 
+// Source identities alone do not establish equal exploration results. Share
+// a display only when all its retained evidence also matches the candidate,
+// and the comparison draws it rather than a combined output limitation.
+func (r *Reader) sameCandidateDisplay() bool {
+	c := r.Comparison
+	if r.Display == nil || c == nil || c.Candidate.Display == nil || c.Volume() != nil ||
+		r.Inputs.Module != c.Candidate.Module || r.Inputs.Model != c.CandidateIdentity.ModelSHA256 ||
+		r.Inputs.View != c.CandidateIdentity.ViewSHA256 || !sameComparisonIncludes(r.Inputs.Includes, c.CandidateIdentity.Includes) {
+		return false
+	}
+	a, err := json.Marshal(r.Display)
+	if err != nil {
+		return false
+	}
+	b, err := json.Marshal(c.Candidate.Display)
+	return err == nil && bytes.Equal(a, b)
+}
+
 // SVG shares the same comparison and ordinary renderer with all publishers.
 func (r *Reader) SVG() (string, error) {
+	return r.svg(false)
+}
+
+// PreviousDisplaySVG reproduces the layout before #1005 solely to validate
+// archived companions. Publishers always draw the current SVG after checking.
+func (r *Reader) PreviousDisplaySVG() (string, error) {
+	return r.svg(true)
+}
+
+func (r *Reader) svg(previous bool) (string, error) {
 	if r == nil {
 		return "", nil
 	}
@@ -187,13 +215,27 @@ func (r *Reader) SVG() (string, error) {
 		}
 		return r.Chart.SVG()
 	}
-	notes, err := statechart.TextSVG(r.ComparisonNotes())
+	shared := !previous && r.sameCandidateDisplay()
+	lines := r.ComparisonNotes()
+	if shared {
+		lines = append(lines, "The retained candidate display is also the independently checked final-model display.")
+		if !r.Preview.IsZero() && r.Display.Chart == nil {
+			lines = append(lines, r.Preview.Description())
+		}
+	}
+	notes, err := statechart.TextSVG(lines)
 	if err != nil {
 		return "", err
 	}
 	parts := []string{notes}
 	if r.Comparison != nil {
-		svg, err := r.Comparison.SVG()
+		var svg string
+		var err error
+		if previous {
+			svg, err = r.Comparison.PreviousDisplaySVG()
+		} else {
+			svg, err = r.Comparison.SVG()
+		}
 		if err != nil {
 			return "", err
 		}
@@ -210,12 +252,25 @@ func (r *Reader) SVG() (string, error) {
 		}
 		parts = append(parts, title, svg)
 	} else if r.Display != nil {
-		svg, err := r.displaySVG()
-		if err != nil {
-			return "", err
-		}
-		if svg != "" {
-			parts = append(parts, svg)
+		if !shared {
+			if !previous {
+				lines := []string{"Independently checked final-model display", "Final model: " + r.Inputs.Model, "Final view: " + r.Inputs.View}
+				if !r.Display.Drawable() {
+					lines = append(lines, r.Display.Lines()...)
+				}
+				title, err := statechart.TextSVG(lines)
+				if err != nil {
+					return "", err
+				}
+				parts = append(parts, title)
+			}
+			svg, err := r.displaySVG()
+			if err != nil {
+				return "", err
+			}
+			if svg != "" {
+				parts = append(parts, svg)
+			}
 		}
 	} else if r.Limitation != nil {
 		text := fmt.Sprintf("Final model too_large: %d states, capacity %d.", r.Limitation.Actual, r.Limitation.Limit)

@@ -1247,8 +1247,9 @@
   function tile(p, title) {
     const r = p.reader;
     if (r && (r.status === "smaller_bound" || r.status === "paths_only")) {
-      const label = NO_CHART[r.status];
-      return `<a class="tile none" href="${esc(r.page)}" title="${esc(r.message)}" aria-label="${esc(title)}: ${esc(label)}. Open its scoped evidence page."><span class="none-head">${esc(label)}</span><span class="none-n">${nf.format(p.states)}</span><span class="none-l">original checked states</span><span class="none-why">Original and display scope in evidence</span></a>`;
+      const label = r.empty_display ? "Nothing to show" : NO_CHART[r.status];
+      const count = r.empty_display ? "" : `<span class="none-n">${nf.format(p.states)}</span><span class="none-l">original checked states</span>`;
+      return `<a class="tile none" href="${esc(r.page)}" title="${esc(r.message)}" aria-label="${esc(title)}: ${esc(label)}. Open its scoped evidence page."><span class="none-head">${esc(label)}</span>${count}<span class="none-why">Original and display scope in evidence</span></a>`;
     }
     if (r && r.status === "chart" && p.poster) {
       const src = REDUCED ? p.poster.still : p.poster.animated;
