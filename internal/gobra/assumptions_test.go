@@ -60,8 +60,9 @@ func TestAssumptionsReadRewrittenSource(t *testing.T) {
 		{"escaped pure", "//@ pure // $1\nfunc F() bool { return true }\n//@ pure \\u\nfunc G() bool { return true }", []string{"1: pure annotation holding \\ or $", "3: pure annotation holding \\ or $"}},
 		// The pure rewrite removes the space between /* and the \r, which
 		// Java's $ stops before, so Gobra opens an annotation there and
-		// G's assume is code. Go reads all of the first line as a comment.
-		{"pure opens a block", "//@ pure /* \r@ @*/\nfunc F() bool { return true }\nfunc G() {\n//@ assume false\n}", []string{"4: assume"}},
+		// G's assume is code. Go reads all of the first line as a comment,
+		// so the reader refuses the carriage return too.
+		{"pure opens a block", "//@ pure /* \r@ @*/\nfunc F() bool { return true }\nfunc G() {\n//@ assume false\n}", []string{"1: carriage return without a newline", "4: assume"}},
 		{"pure at the end", "//@ pure", nil},
 		{"goified parameters in a string", "var s = `\n//@ ghost-parameters: x int\n`\nfunc F() {}", []string{"2: goified ghost-parameters annotation"}},
 		{"goified results in a comment", "/*\n// @ ghost-results: r int\n*/\nfunc F() {}", []string{"2: goified ghost-results annotation"}},
@@ -69,6 +70,19 @@ func TestAssumptionsReadRewrittenSource(t *testing.T) {
 		{"goified addressable", "func F() {\nx := 1 //@ addressable: x\n}", []string{"2: goified addressable annotation"}},
 		{"goified unfolding", "func F() { _ = /*@ unfolding: P() @*/ x }", []string{"1: goified unfolding annotation"}},
 		{"goified across whitespace", "func F() { g() // \n\n@ with: x\n}", []string{"1: goified with annotation"}},
+		// Go's scanner reads these differently from Gobra's lexer, so they
+		// could hide an assumption Gobra reads (found by review on #1008).
+		{"carriage return ends a comment", "func F() {\n\t// note\rassume false\n}", []string{"2: carriage return without a newline"}},
+		{"carriage return ends a declaration", "//@ ghost\n//@ ensures false\n//@ decreases\n//@ func lemma()\rfunc G() {}", []string{"4: carriage return without a newline"}},
+		{"unclosed comment in an annotation", "//@ requires x /*q != 0\n//@ trusted\nfunc F(x int, q *int) int {\n\treturn x\n}\nfunc G() {\n\t//@ assume false\n}", []string{"1: unterminated comment"}},
+		{"string across lines", "func F() {\n\t//@ _ = \"a\n\t//@ \"; assume false\n}", []string{"2: unterminated string", "3: unterminated string"}},
+		{"unclosed raw string", "var s = `assume false", []string{"1: unterminated raw string"}},
+		{"unclosed rune", "var r = 'a\nfunc F() {}", []string{"1: unterminated rune"}},
+		{"crlf", "//@ trusted\r\nfunc F() {}\r\n", []string{"1: trusted"}},
+		{"vertical tab", "func F() { //\v@ assume false\n}", []string{"1: assume"}},
+		{"opening keeps its newline", "// c /*@\nassume false @*/", []string{"2: assume"}},
+		{"delimiter order", "func F() {\n///@ *@ assume false\n}", []string{"2: assume"}},
+		{"pure resumes after its match", "//@ pure //@ pure x  \nfunc F() bool { return true }", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var want []string
@@ -80,5 +94,23 @@ func TestAssumptionsReadRewrittenSource(t *testing.T) {
 				t.Fatalf("got %q, want %q", got, want)
 			}
 		})
+	}
+}
+
+// The pinned Gobra's own rewrites of these, from --unparse beside the input.
+func TestRewriteMatchesPinnedGobrafier(t *testing.T) {
+	for _, tc := range []struct{ name, src, gobrafied string }{
+		{"u2028", "package p\n//@ pure x \u2028 \nfunc F() bool { return true }\n", "package p\npure x\u2028 \nfunc F() bool { return true }\n"},
+		{"u2029", "package p\n//@ pure /* \u2029@ @*/\nfunc F() bool { return true }\n", "package p\npure /*\u2029@ \nfunc F() bool { return true }\n"},
+		{"u0085", "package p\n//@ pure x\t\u0085\nfunc F() bool { return true }\n", "package p\npure x\u0085\nfunc F() bool { return true }\n"},
+		{"crlf_dollar", "package p\n//@ pure x \r\n\r\n\t\r\nfunc F() bool { return true }\r\n", "package p\npure x\r\nfunc F() bool { return true }\r\n"},
+		{"resume", "package p\n//@ pure //@ pure x  \nfunc F() bool { return true }\n", "package p\npure pure x\nfunc F() bool { return true }\n"},
+		{"vtab", "package p\nfunc F() {\n//\x0b@ assume true\n}\n", "package p\nfunc F() {\nassume true\n}\n"},
+		{"order", "package p\nfunc F() {\n///@ *@ assume true\n}\n", "package p\nfunc F() {\n assume true\n}\n"},
+		{"opening_newline", "package p\nfunc F() {\n// c /*@\nassume true @*/\n}\n", "package p\nfunc F() {\n// c \nassume true \n}\n"},
+	} {
+		if got := string(Rewrite([]byte(tc.src))); got != tc.gobrafied {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.gobrafied)
+		}
 	}
 }

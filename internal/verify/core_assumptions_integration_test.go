@@ -103,6 +103,8 @@ func Test974CoreAssumptionsFailTheRealGate(t *testing.T) {
 		{"bodyless method", "func (s *State) Probe974() bool", "bodyless", false, 0, "unchecked"},
 		{"bodyless predicate", "// @ pred Probe974()", "bodyless", false, 0, ""},
 		{"spaced block", "func Probe974() {\n/* @ assume true @ */\n}", "assume", false, 1, ""},
+		{"carriage return", "func Probe974() {\n// note\rassume false\n}", "carriage return without a newline", false, 1, ""},
+		{"unclosed comment", "// @ requires true /*\nfunc Probe974() {}", "unterminated comment", false, 0, ""},
 		{"goified parameters", "var probe974 = `\n//@ ghost-parameters: x int\n`\n\nfunc Probe974() {}", "goified ghost-parameters annotation", false, 1, ""},
 		{"inline bodyless interface", "type Probe974 interface { /*@ pure @*/ F() bool }", "bodyless", false, 0, ""},
 		{"axiom", "/*@ type Domain974 domain {\naxiom { true }\n} @*/", "axiom", false, 1, ""},
@@ -252,7 +254,10 @@ func Test974GobraSourceMatchesPinnedUnparse(t *testing.T) {
 		sourceCase{"interface specifications", "type I interface { /*@ requires ready(); ensures ready(); decreases 0; pure @*/ F() bool }\nfunc Probe974() {}", []string{"bodyless interface member"}},
 		sourceCase{"interface physical lines", "type I interface {\r\n//\n@ pure\r\nF() bool\r\n}\r\nfunc Probe974() {}", []string{"bodyless interface member"}},
 		sourceCase{"pure", "// @ pure  \t\n\n// @ ensures true\nfunc Probe974() bool { return true }", nil},
-		sourceCase{"pure opens a block", "//@ pure /* \r@ @*/\nfunc Probe974() bool { return true }\nfunc G() {\n//@ assume false\n}", []string{"assume"}},
+		sourceCase{"pure CRLF", "// @ pure \r\n\r\n\t\r\n// @ ensures true\r\nfunc Probe974() bool { return true }", nil},
+		sourceCase{"vertical tab", "func Probe974() {\n//\v@ assume true\n}", []string{"assume"}},
+		sourceCase{"opening keeps its newline", "func Probe974() {\n// c /*@\nassume true @*/\n}", []string{"assume"}},
+		sourceCase{"delimiter order", "func Probe974() {\n///@ *@ assume true\n}", []string{"assume"}},
 		sourceCase{"repeated interface members", "type I interface { /*@ pure @*/ F() bool; /*@ pure @*/ G() bool }\nfunc Probe974() {}", []string{"bodyless interface member", "bodyless interface member"}},
 	)
 	for _, tc := range cases {
@@ -278,6 +283,14 @@ func Test974GobraSourceMatchesPinnedUnparse(t *testing.T) {
 			out, err := cmd.CombinedOutput()
 			if err != nil {
 				t.Fatalf("pinned Gobra no longer parses %s: %v\n%s", tc.name, err, out)
+			}
+			// The reader must lex exactly the text Gobra's rewrites produce.
+			gobrafied, err := os.ReadFile(filepath.Join(dir, "p.go.gobrafied"))
+			if err != nil {
+				t.Fatalf("pinned Gobra wrote no rewritten source: %v\n%s", err, out)
+			}
+			if got := gobra.Rewrite([]byte(src)); !bytes.Equal(got, gobrafied) {
+				t.Fatalf("reader rewrites %q, pinned Gobra %q", got, gobrafied)
 			}
 			var unparsed []string
 			err = filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {

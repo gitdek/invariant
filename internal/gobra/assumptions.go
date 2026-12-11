@@ -17,6 +17,11 @@ import (
 // removes annotation delimiters, which can join tokens or expose a comment.
 // Each surviving byte keeps its physical line; neither removed newlines nor
 // Go's //line directives may move a diagnostic.
+//
+// The reader then lexes with Go's scanner, which splits text as Gobra's lexer
+// does except in two ways, so it refuses both rather than follow Gobra: a
+// carriage return without a newline ends a line for Gobra but not for Go, and
+// a comment or literal Go leaves unterminated can hide code Gobra reads.
 const space = `[ \t\n\x0b\f\r]` // Java's \s
 
 var (
@@ -48,6 +53,11 @@ func annotationSource(src []byte) ([]byte, []int, []sourceRefusal) {
 	}
 	lines[len(src)] = line
 	var refused []sourceRefusal
+	for i, b := range src {
+		if b == '\r' && (i+1 == len(src) || src[i+1] != '\n') {
+			refused = append(refused, sourceRefusal{lines[i], "carriage return without a newline"})
+		}
+	}
 	for _, m := range goifiedAnnotation.FindAllSubmatchIndex(src, -1) {
 		refused = append(refused, sourceRefusal{lines[m[0]], "goified " + string(src[m[2]:m[3]]) + " annotation"})
 	}
@@ -60,6 +70,14 @@ func annotationSource(src []byte) ([]byte, []int, []sourceRefusal) {
 		src, lines = remove(src, lines, delimiter.FindAllIndex(src, -1))
 	}
 	return src, lines, refused
+}
+
+// Rewrite is the source the reader lexes: what the pinned Gobra's rewrites
+// make of src when the reader refuses none of them. A test compares it with
+// the text Gobra itself writes beside its input under --unparse.
+func Rewrite(src []byte) []byte {
+	out, _, _ := annotationSource(src)
+	return out
 }
 
 // pureRewrite repeats Gobra's (?m)//\s?@\s*pure(.*?)\s*$, replaced with pure
@@ -145,13 +163,29 @@ type sourceToken struct {
 	line int
 }
 
-func assumptionTokens(src []byte, lines []int) []sourceToken {
+// unterminated names the scanner errors after which Go's tokens may hide
+// code Gobra reads: its lexer leaves an unclosed /* as operators, and its
+// strings may span lines.
+var unterminated = map[string]string{
+	"comment not terminated":            "unterminated comment",
+	"string literal not terminated":     "unterminated string",
+	"raw string literal not terminated": "unterminated raw string",
+	"rune literal not terminated":       "unterminated rune",
+}
+
+func assumptionTokens(src []byte, lines []int) ([]sourceToken, []sourceRefusal) {
 	fset := token.NewFileSet()
 	f := fset.AddFile("", -1, len(src))
 	var s scanner.Scanner
-	// Gobra has tokens Go doesn't. Its parser still checks the syntax; this
-	// reader only recognizes the constructs that must never reach it.
-	s.Init(f, src, func(token.Position, string) {}, 0)
+	var refused []sourceRefusal
+	// Gobra has tokens Go doesn't, such as @ and #. Its parser still checks
+	// the syntax; this reader only recognizes the constructs that must never
+	// reach it, and the errors that would hide them.
+	s.Init(f, src, func(pos token.Position, msg string) {
+		if what, ok := unterminated[msg]; ok {
+			refused = append(refused, sourceRefusal{lines[pos.Offset], what})
+		}
+	}, 0)
 	var out []sourceToken
 	for {
 		pos, kind, text := s.Scan()
@@ -163,12 +197,13 @@ func assumptionTokens(src []byte, lines []int) []sourceToken {
 		}
 		out = append(out, sourceToken{kind, text, lines[f.Offset(pos)]})
 	}
-	return out
+	return out, refused
 }
 
 func assumptionRefusals(name string, src []byte) []string {
 	src, lines, sites := annotationSource(src)
-	tokens := assumptionTokens(src, lines)
+	tokens, hidden := assumptionTokens(src, lines)
+	sites = append(sites, hidden...)
 	interfaces := interfaceMembers(tokens)
 	for i, t := range tokens {
 		what := ""
