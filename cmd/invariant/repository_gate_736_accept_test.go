@@ -586,7 +586,7 @@ func TestRepositoryGate736Authority(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "weaken config":
-				gateWrite736(t, f.root, repository.Path, `{"version":1,"parts":[]}`)
+				gateWrite736(t, f.root, repository.Path, gateWeakenedConfig1011(t, f.config))
 			case "base moved":
 				head := gateGit736(t, f.root, "rev-parse", "HEAD")
 				gateGit736(t, f.root, "checkout", "--detach", f.base)
@@ -635,7 +635,7 @@ func TestRepositoryGate736Authority(t *testing.T) {
 				t.Fatal(err)
 			}
 		} else {
-			gateWrite736(t, f.root, repository.Path, `{"version":1,"parts":[]}`)
+			gateWrite736(t, f.root, repository.Path, gateWeakenedConfig1011(t, f.config))
 		}
 		gateCommit736(t, f.root)
 		r := f.runner()

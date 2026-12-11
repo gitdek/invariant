@@ -75,7 +75,14 @@ func runRepositoryCheck(ctx context.Context, args []string, sb plumbing.Sandbox,
 	if err != nil {
 		return fail(err)
 	}
-	snapshot, err := repository.Load(ctx, checkout, *base)
+	baseCommit, err := repositoryCommit(ctx, checkout, *base)
+	if err != nil {
+		return fail(err)
+	}
+	if err := checkRepositoryHeadContract(ctx, checkout, baseCommit, head); err != nil {
+		return fail(err)
+	}
+	snapshot, err := repository.Load(ctx, checkout, baseCommit)
 	if errors.Is(err, repository.ErrMissing) {
 		fmt.Fprintln(out, "No committed repository check configuration; modeled-project checks apply.")
 		return 0
@@ -83,7 +90,6 @@ func runRepositoryCheck(ctx context.Context, args []string, sb plumbing.Sandbox,
 	if err != nil {
 		return fail(err)
 	}
-	baseCommit := snapshot.Commit()
 	work, err := os.MkdirTemp("", "invariant-repository-ci-")
 	if err != nil {
 		return fail(err)
@@ -243,6 +249,27 @@ func runRepositoryCheck(ctx context.Context, args []string, sb plumbing.Sandbox,
 		return 1
 	}
 	return 0
+}
+
+// A changed head contract must be readable by the gate's pinned Invariant,
+// but supplies no execution authority. Compare committed entries so unchanged
+// contracts and deletions keep their behavior, even when declared files change.
+func checkRepositoryHeadContract(ctx context.Context, checkout, base, head string) error {
+	before, err := repositoryGit(ctx, checkout, "ls-tree", "-z", "--full-tree", base, "--", repository.Path)
+	if err != nil {
+		return err
+	}
+	after, err := repositoryGit(ctx, checkout, "ls-tree", "-z", "--full-tree", head, "--", repository.Path)
+	if err != nil {
+		return err
+	}
+	if len(after) == 0 || bytes.Equal(before, after) {
+		return nil
+	}
+	if _, err := repository.Load(ctx, checkout, head); err != nil {
+		return fmt.Errorf("candidate %s at %s: %w. The gate's pinned Invariant must read every field the contract declares; update the gate pin before it can accept newly declared fields", repository.Path, head, err)
+	}
+	return nil
 }
 
 // macOSNotChecked names the parts this command never checks on macOS,

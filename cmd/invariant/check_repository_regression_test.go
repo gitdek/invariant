@@ -46,11 +46,28 @@ func TestRepositoryCIRefusesNonregularStaging(t *testing.T) {
 	}
 }
 
+// Keep the candidate readable while replacing the policy the base checks
+// must retain. Copy the part and commands so the runner still expects the base.
+func gateWeakenedConfig1011(t *testing.T, c repository.Config) string {
+	t.Helper()
+	part := c.Parts[0]
+	part.Name, part.Directory = "candidate", "."
+	part.Image = "registry.example/candidate@" + gateHash736("candidate")
+	part.Inputs, part.Lockfiles = []string{}, []string{}
+	part.Commands = map[string]repository.Command{}
+	for phase := range c.Parts[0].Commands {
+		part.Commands[phase] = repository.Command{NotApplicable: "The candidate would skip this check."}
+	}
+	c.Parts = []repository.Part{part}
+	c.SharedPaths = []repository.SharedPath{}
+	return gateJSON736(t, c)
+}
+
 func TestRepositoryCIOrdinaryPolicyEditKeepsBaseChecks(t *testing.T) {
 	f := gateFixtureFor736(t, "go", "pytest")
 	gateWrite736(t, f.root, "README.md", "unowned changes require all parts\n")
 	gateWrite736(t, f.root, "worker/test_extra.py", "def test_extra(): assert True\n")
-	gateWrite736(t, f.root, repository.Path, "candidate configuration supplies no authority\n")
+	gateWrite736(t, f.root, repository.Path, gateWeakenedConfig1011(t, f.config))
 	gateCommit736(t, f.root)
 	r := f.runner()
 	if code, out := f.run(t.Context(), r, "-base", f.base); code != 0 || len(r.commands) != 8 {

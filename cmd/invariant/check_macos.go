@@ -64,7 +64,14 @@ func runMacOSCheck(ctx context.Context, args []string, host string, out io.Write
 	if err != nil {
 		return fail(err)
 	}
-	snapshot, err := repository.Load(ctx, checkout, *base)
+	baseCommit, err := repositoryCommit(ctx, checkout, *base)
+	if err != nil {
+		return fail(err)
+	}
+	if err := checkRepositoryHeadContract(ctx, checkout, baseCommit, head); err != nil {
+		return fail(err)
+	}
+	snapshot, err := repository.Load(ctx, checkout, baseCommit)
 	if errors.Is(err, repository.ErrMissing) {
 		fmt.Fprintf(out, "No repository contract is committed at %s, so no part builds on macOS, and nothing was checked here.\n", *base)
 		return 0
