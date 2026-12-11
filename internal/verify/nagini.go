@@ -75,8 +75,8 @@ func hasLine(src, want string) bool {
 // gives, and names the functions it proved and the ones it never saw. Nagini
 // proves a file whole, so the gate first reads each one for arithmetic the
 // pinned Nagini models apart from Python, by the rule an in-place proof
-// applies (#359), and refuses one that holds any before Nagini runs: the
-// code fails, saying where and why, and Nagini never sees the file (#380).
+// applies (#359), and for assumptions (#974). A refusal fails Code, saying
+// where and why, and Nagini never sees the file (#380).
 //
 // A proved core can rest only on itself, the standard library and the
 // modules Nagini models, so the gate refuses, the same way, a marked file
@@ -335,12 +335,14 @@ func (p naginiPackage) holds(top string) string {
 // naginiRead reads a marked file with the host's isolated Python, which
 // parses it and never runs it, and returns, as file:line: why, each place
 // it holds arithmetic the pinned Nagini models apart from Python (#380),
-// and every import it holds, wherever it stands (#383).
+// every assumption (#974), and every import it holds, wherever it stands
+// (#383).
 func naginiRead(file string, src []byte) ([]string, []naginiImport, error) {
 	var reply struct {
-		Arithmetic []pythonProofDynamic `json:"arithmetic"`
-		Imports    []naginiImport       `json:"imports"`
-		Unreadable string               `json:"unreadable"`
+		Arithmetic  []pythonProofDynamic `json:"arithmetic"`
+		Assumptions []pythonProofDynamic `json:"assumptions"`
+		Imports     []naginiImport       `json:"imports"`
+		Unreadable  string               `json:"unreadable"`
 	}
 	request := map[string]string{"marked": base64.StdEncoding.EncodeToString(src),
 		"standin": base64.StdEncoding.EncodeToString(naginiStandInSource)}
@@ -354,13 +356,16 @@ func naginiRead(file string, src []byte) ([]string, []naginiImport, error) {
 	for _, p := range reply.Arithmetic {
 		refused = append(refused, fmt.Sprintf("%s:%d: refused before Nagini runs: the line %s", file, p.Line, p.What))
 	}
+	for _, p := range reply.Assumptions {
+		refused = append(refused, fmt.Sprintf("%s:%d: refused before Nagini runs: the line %s", file, p.Line, p.What))
+	}
 	return refused, reply.Imports, nil
 }
 
-// naginiRefusals is naginiRead's refusals for a marked file's arithmetic:
-// in any function or method, and in the module's and its classes' own
-// statements, which Nagini reads too. That's the rule an in-place proof
-// applies (#359), except that Acc may take a permission fraction, a
+// naginiRefusals is naginiRead's refusals for a marked file's assumptions
+// and arithmetic, in any function or method and in the module's and its
+// classes' own statements, which Nagini reads too. Arithmetic follows the
+// rule an in-place proof applies (#359), except that Acc may take a permission fraction, a
 // positive int literal over one at least as large, as Acc(x, 1/2), which
 // Nagini reads as a permission and never as Python's division. A file the
 // host's Python can't parse is refused too, since the gate couldn't check

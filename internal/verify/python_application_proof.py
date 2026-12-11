@@ -15,7 +15,8 @@ or reaches one of them in a way the scan can't follow. With "marked", it
 names a file marked # +nagini, which Nagini proves whole as a core: the
 reply gives every place the file holds arithmetic the pinned Nagini models
 apart from Python, by the rule an in-place proof applies (#380), and every
-import the file holds, which the gate checks against its package (#383).
+import the file holds, which the gate checks against its package (#383),
+and every assumption that cannot support a core's proof (#974).
 """
 
 import ast
@@ -1384,9 +1385,147 @@ def marked_imports(tree):
     return sorted(out, key=lambda r: (r["line"], r["level"], r["module"]))
 
 
+def marked_assumptions(tree):
+    """Refused calls and decorators throughout a core, without executing it.
+    Imports give names in their own scope, including imports in branches.
+    Keep every possible imported binding: rebinding an alias must not hide
+    an assumption. Findings retain occurrences, not just distinct lines."""
+    contracts = "nagini_contracts.contracts."
+    names = {name: {contracts + name} for name in
+             ("Assume", "Inhale", "Exhale", "ContractOnly", "Pure", "Decreases")}
+    names["abstractmethod"] = {"abc.abstractmethod"}
+    classes = {}
+    out = []
+
+    def aliases(scope, outer):
+        own = {}
+        if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for arg in ast.walk(scope.args):
+                if isinstance(arg, ast.arg):
+                    own.setdefault(arg.arg, set()).add("")
+        nested = []
+        stack = list(scope.body)
+        while stack:
+            node = stack.pop()
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    name = alias.asname or alias.name.split(".")[0]
+                    own.setdefault(name, set()).add(alias.name if alias.asname else name)
+            elif isinstance(node, ast.ImportFrom) and not node.level:
+                for alias in node.names:
+                    if alias.name != "*":
+                        own.setdefault(alias.asname or alias.name, set()).add((node.module or "") + "." + alias.name)
+            elif isinstance(node, ast.ClassDef):
+                own.setdefault(node.name, set()).add(node)
+                nested.append(node)
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                own.setdefault(node.name, set()).add("")
+            elif not isinstance(node, ast.Lambda):
+                if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+                    own.setdefault(node.id, set()).add("")
+                stack.extend(ast.iter_child_nodes(node))
+        bound = {name: set(values) for name, values in outer.items()}
+        for name, values in own.items():
+            bound.setdefault(name, set()).update(values)
+        if isinstance(scope, ast.ClassDef):
+            # Bases resolve where the class is defined. Its enclosing
+            # scope's imports aren't themselves class attributes.
+            classes[scope] = (own, outer)
+        for node in nested:
+            aliases(node, bound)
+        return bound
+
+    def attributes(node, attr, seen):
+        key = (node, attr)
+        if key in seen:
+            return set()
+        seen = seen | {key}
+        own, outer = classes[node]
+        found = set(own.get(attr, ()))
+        # Keep possible inherited bindings too, even through a rebinding
+        # or more than one base, as with imports in the same scope.
+        for base in node.bases:
+            for parent in resolve(base, outer, seen):
+                if isinstance(parent, ast.ClassDef):
+                    found.update(attributes(parent, attr, seen))
+        return found
+
+    def resolve(node, bound, seen=frozenset()):
+        if isinstance(node, ast.Name):
+            return bound.get(node.id, {node.id})
+        if isinstance(node, ast.Attribute):
+            resolved = set()
+            for name in resolve(node.value, bound, seen):
+                if isinstance(name, ast.ClassDef):
+                    resolved.update(attributes(name, node.attr, seen) or {""})
+                else:
+                    resolved.add(name + "." + node.attr)
+            return resolved
+        return set()
+
+    def measure(function, bound):
+        for statement in function.body:
+            if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call):
+                call = statement.value
+                if resolve(call.func, bound) == {contracts + "Decreases"}:
+                    args = dict(zip(("measure", "condition"), call.args))
+                    if len(call.args) > 2 or any(isinstance(arg, ast.Starred) for arg in call.args):
+                        continue
+                    if any(k.arg not in ("measure", "condition") or k.arg in args for k in call.keywords):
+                        continue
+                    args.update({k.arg: k.value for k in call.keywords})
+                    value, condition = args.get("measure"), args.get("condition", ast.Constant(value=True))
+                    if (value is not None and not (isinstance(value, ast.Constant) and value.value is None)
+                            and isinstance(condition, ast.Constant) and condition.value is True):
+                        return True
+            # A measure after a return or inside a branch, loop, handler or
+            # nested definition says nothing unconditional about this body.
+            if isinstance(statement, (ast.Return, ast.Raise, ast.If, ast.For, ast.AsyncFor, ast.While,
+                                      ast.With, ast.AsyncWith, ast.FunctionDef, ast.AsyncFunctionDef,
+                                      ast.ClassDef, getattr(ast, "Match", ())) + TRY):
+                break
+        return False
+
+    def refuse(node, what):
+        out.append({"line": node.lineno, "column": node.col_offset, "what": what})
+
+    def visit(node, bound):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            inner = aliases(node, bound)
+            for decorator in node.decorator_list:
+                target = decorator.func if isinstance(decorator, ast.Call) else decorator
+                resolved = resolve(target, bound)
+                if contracts + "ContractOnly" in resolved:
+                    if not isinstance(decorator, ast.Call):
+                        refuse(decorator, "holds @ContractOnly, whose body Nagini does not prove")
+                if "abc.abstractmethod" in resolved:
+                    refuse(decorator, "holds @abstractmethod, whose body Nagini does not prove")
+                if contracts + "Pure" in resolved and not measure(node, inner):
+                    refuse(decorator, "holds @Pure without an unconditional termination measure")
+            # Decorators, defaults and annotations are in the enclosing
+            # scope; the body has its own imported aliases.
+            for field, value in ast.iter_fields(node):
+                children = value if isinstance(value, list) else [value]
+                for child in children:
+                    if isinstance(child, ast.AST):
+                        visit(child, inner if field == "body" else bound)
+            return
+        if isinstance(node, ast.Call):
+            resolved = resolve(node.func, bound)
+            for name in ("Assume", "Inhale", "Exhale", "ContractOnly"):
+                if contracts + name in resolved:
+                    refuse(node, "holds %s, which can supply an assumption instead of a proof" % name)
+        for child in ast.iter_child_nodes(node):
+            visit(child, bound)
+
+    visit(tree, aliases(tree, names))
+    return sorted(out, key=lambda r: (r["line"], r["column"], r["what"]))
+
+
 def marked(request):
     """Each place a file marked # +nagini holds arithmetic the pinned Nagini
-    models apart from Python (#380), and every import it holds (#383).
+    models apart from Python (#380), every import it holds (#383), and
+    every refused assumption (#974).
     Nagini proves the file whole, and reads its module's and classes' own
     statements, constants among them, with its own arithmetic, so the rule
     an in-place proof applies to its function applies here to every
@@ -1401,6 +1540,7 @@ def marked(request):
     try:
         tree = ast.parse(raw)
         imports = marked_imports(tree)
+        assumptions = marked_assumptions(tree)
         bindings = top_level(tree, raw)[0]
         # Each node's scope is the innermost function that holds it, a
         # nested function's signature and decorators included, or None.
@@ -1419,7 +1559,7 @@ def marked(request):
     except (SyntaxError, ValueError, RecursionError, MemoryError) as error:
         return {"arithmetic": [], "imports": [], "unreadable": str(error) or type(error).__name__}
     return {"arithmetic": sorted({(r["line"], r["what"]): r for r in out}.values(), key=lambda r: (r["line"], r["what"])),
-            "imports": imports}
+            "imports": imports, "assumptions": assumptions}
 
 
 # What a source may read of a module the scan for writes follows, besides
