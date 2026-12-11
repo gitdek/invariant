@@ -176,6 +176,10 @@ func Read(ws string) (*Proposal, error) {
 // unclassified, as PinAmending has it. The statements are the caller's,
 // never the workspace's, which the drafting agent writes.
 func ReadAmending(ws string, amended []project.Statement) (*Proposal, error) {
+	return readAmending(ws, amended, nil)
+}
+
+func readAmending(ws string, amended []project.Statement, issue *IssueText) (*Proposal, error) {
 	b, err := regular.ReadFile(ws, "proposal.json")
 	if err != nil {
 		return nil, fmt.Errorf("the draft has no proposal.json: %w", err)
@@ -208,7 +212,7 @@ func ReadAmending(ws string, amended []project.Statement) (*Proposal, error) {
 	if err != nil {
 		return nil, err
 	}
-	return p, p.PinAmending(amended)
+	return p, errors.Join(p.PinAmending(amended), p.checkMistakes(issue))
 }
 
 func validateForks(forks []Fork) error {
@@ -282,8 +286,8 @@ func (d Draft) validateNames() error {
 	return nil
 }
 
-// validateMistakes checks the record, not its completeness against the issue
-// or whether a bug faithfully models the mistake. A person checks those.
+// validateMistakes checks the record's shape. Caller-owned issue text is
+// checked separately; a person still reviews whether each bug is faithful.
 func (d Draft) validateMistakes() error {
 	kinds := map[string]string{}
 	for _, s := range d.Statements {
@@ -585,7 +589,7 @@ func checkWithContext(ctx context.Context, ws string, tc toolchain.Toolchain, au
 	if err := CheckStepDraft(ws, authority.ParentPlan); err != nil {
 		return nil, nil, err
 	}
-	p, err := ReadAmending(ws, authority.Amended)
+	p, err := readAmending(ws, authority.Amended, authority.Issue)
 	if err != nil {
 		return nil, nil, err
 	}

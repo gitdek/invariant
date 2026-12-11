@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/gitdek/invariant/internal/formalize"
 	"github.com/gitdek/invariant/internal/github"
 	"github.com/gitdek/invariant/internal/project"
 	"github.com/gitdek/invariant/internal/verify"
@@ -78,6 +79,9 @@ h3.group{margin:24px 0 2px;font-size:16px;letter-spacing:-.01em}
 .rule.can .found{color:var(--ci)}
 .rule .found.missed{color:var(--bug)}
 .rule .pin{margin-top:8px;color:var(--ink3);font:11px/1.4 var(--mono);overflow-wrap:anywhere}
+.mistakes{padding-left:24px;color:var(--ink2);overflow-wrap:anywhere}
+.mistakes li{margin:14px 0}
+.mistakes p{margin:4px 0;white-space:pre-wrap}
 .bounds{display:flex;flex-wrap:wrap;gap:8px;margin:0;padding:0;list-style:none}
 .bound{padding:8px 12px;border:1px solid var(--line2);border-radius:10px;background:var(--card-solid);font:13px/1.4 var(--mono);overflow-wrap:anywhere}
 .bound b{color:var(--ink);font-weight:600}
@@ -99,7 +103,8 @@ const evidenceParts = `{{define "reader-details"}}<details data-reader-details><
 {{define "top"}}<header class="top"><a class="brand" href="{{.Back}}" aria-label="Invariant: {{.RepoShort}} on the dashboard"><svg viewBox="-30 -30 60 60" aria-hidden="true"><circle r="27" fill="#0E1116"/><path d="M19.78,-7.05A21,21 0 1 1 -3.78,-20.66" fill="none" stroke="#E6EDF3" stroke-width="5" stroke-linecap="round"/><circle cx="14.85" cy="-14.85" r="5" fill="#E6EDF3"/><circle r="8.8" fill="#38D9A9"/></svg>Invariant</a><span class="crumb">{{.RepoShort}} · {{.Kind}}</span><a class="back" href="{{.Back}}">Back to {{.RepoShort}} on the dashboard</a></header>{{end}}
 {{define "hero"}}<p class="eyebrow">{{.Eyebrow}}</p><h1>{{.Title}}</h1>{{if .Chips}}<ul class="chips">{{range .Chips}}<li class="chip {{.Tone}}">{{.Text}}</li>{{end}}</ul>{{end}}{{end}}
 {{define "links"}}{{if .Links}}<ul class="links" aria-label="On GitHub">{{range .Links}}<li>{{if .Href}}<a class="link" href="{{.Href}}">{{icon .Kind}}<span><b>{{.Label}}</b>{{if .Detail}}<small>{{.Detail}}</small>{{end}}</span></a>{{else}}<span class="link text">{{icon .Kind}}<span><b>{{.Label}}</b>{{if .Detail}}<small>{{.Detail}}</small>{{end}}</span></span>{{end}}</li>{{end}}</ul>{{end}}{{end}}
-{{define "rules"}}{{range .Groups}}<h3 class="group">{{.Title}}</h3><p class="note">{{.Note}}</p><ul class="rules">{{range .Rules}}<li class="rule {{$.Tone .Kind}}"><h4>{{.Name}}<small>{{.Kind}}</small></h4><p>{{.Says}}</p>{{if .Found}}<div class="found{{if .Missed}} missed{{end}}">{{.Found}}</div>{{end}}{{if .Pin}}<div class="pin" title="sha256:{{.Pin}}">pin {{short .Pin}}</div>{{end}}</li>{{end}}</ul>{{end}}{{end}}
+{{define "rules"}}{{range .Groups}}<h3 class="group">{{.Title}}</h3><p class="note">{{.Note}}</p><ul class="rules">{{range .Rules}}<li class="rule {{$.Tone .Kind}}"><h4>{{.Name}}<small>{{.Kind}}</small></h4><p>{{.Says}}</p>{{if .Found}}<div class="found{{if .Missed}} missed{{end}}">{{.Found}}</div>{{end}}{{if .Pin}}<div class="pin" title="sha256:{{.Pin}}">pin {{short .Pin}}</div>{{end}}</li>{{end}}</ul>{{end}}{{template "mistakes" .Mistakes}}{{end}}
+{{define "mistakes"}}{{if .}}<h3 class="group">Listed mistakes</h3><p class="note">This record explains the candidate; it changes no statement hash. Before ratifying or choosing, review each bug's modeled step and moment and every reason for planting none.</p><ol class="mistakes">{{range .}}<li><p>{{.Says}}</p>{{if .Bugs}}<p>Bugs: {{range $i, $bug := .Bugs}}{{if $i}}, {{end}}<code>{{$bug}}</code>{{end}}</p>{{else}}<p>No bug planted: {{.Reason}}</p>{{end}}</li>{{end}}</ol>{{end}}{{end}}
 {{define "bounds"}}<ul class="bounds">{{range .Bounds}}<li class="bound"><b>{{.Name}}</b> <span>= {{.Value}}</span></li>{{end}}</ul>{{end}}`
 
 type evidenceView struct {
@@ -109,6 +114,7 @@ type evidenceView struct {
 	Links                                 []evidenceLink
 	Groups                                []evidenceGroup
 	Bounds                                []evidenceBound
+	Mistakes                              []formalize.Mistake `json:",omitempty"`
 }
 
 type evidenceChip struct{ Text, Tone string }
@@ -531,6 +537,7 @@ func proposalView(e comparisonEvidence) evidenceView {
 		v.Chips = append(v.Chips, evidenceChip{counted(int64(len(p.Statements)), "rule"), ""})
 		v.Groups = rulesOf(p.Statements, nil)
 		v.Bounds = boundsOf(p.Bounds)
+		v.Mistakes = p.Mistakes
 	}
 	v.Links = issueLinks(e.Repo, e.Issue)
 	return v
@@ -545,6 +552,7 @@ func previewView(e previewEvidence) evidenceView {
 	if pv := e.Option.Preview; pv != nil && pv.Model != nil {
 		v.Groups = rulesOf(pv.Model.Statements, pv.Receipt)
 		v.Bounds = boundsOf(pv.Model.Bounds)
+		v.Mistakes = pv.Model.Mistakes
 	}
 	v.Links = issueLinks(e.Repo, e.Issue)
 	return v
