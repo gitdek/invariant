@@ -33,13 +33,19 @@ type DependencyPreparer struct {
 
 // DependencyRunner is the container boundary. Install must check its private
 // copy of the inputs before sealing it; Inspect independently reads immutable
-// image evidence. Cleanup removes only resources private to Token.
+// image evidence and reports ErrDependencyImageNotFound only for confirmed
+// absence of the requested environment image. Cleanup removes only resources
+// private to Token.
 type DependencyRunner interface {
 	Install(context.Context, DependencyRequest) (DependencyArtifact, error)
 	Inspect(context.Context, string, string) (DependencyArtifact, error)
 	Run(context.Context, DependencyRequest) ([]byte, error)
 	Cleanup(context.Context, string) error
 }
+
+// ErrDependencyImageNotFound permits rebuilding a valid cached environment.
+// Missing base evidence and other inspection failures must not report it.
+var ErrDependencyImageNotFound = errors.New("dependency environment image not found")
 
 type DependencyRequest struct {
 	Token       string
@@ -208,9 +214,16 @@ func (p DependencyPreparer) prepare(ctx context.Context, runner DependencyRunner
 		if err := json.Unmarshal(data, &artifact); err != nil {
 			return artifact, fmt.Errorf("invalid dependency cache record: %w", err)
 		}
-		return inspectDependency(ctx, runner, q, artifact)
+		artifact, err = inspectDependency(ctx, runner, q, artifact)
+		if !errors.Is(err, ErrDependencyImageNotFound) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return artifact, err
+		}
+		// Keep the valid record until a fresh private installation has passed
+		// the same verification and atomic publication as a cold cache miss.
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return artifact, err
 	}
-	if !errors.Is(err, os.ErrNotExist) {
+	if err := ctx.Err(); err != nil {
 		return artifact, err
 	}
 	stage, err := os.MkdirTemp("", "invariant-dependency-inputs-")
@@ -276,7 +289,7 @@ func inspectDependency(ctx context.Context, runner DependencyRunner, q Dependenc
 	if err := ctx.Err(); err != nil {
 		return DependencyArtifact{}, err
 	}
-	if !a.Complete || !dependencyID.MatchString(a.Image) || !dependencyID.MatchString(a.BaseImage) || a.Base != q.Image || a.Platform != q.Platform || a.Key != q.Key || !maps.Equal(a.Inputs, q.Inputs) {
+	if !a.Complete || !dependencyID.MatchString(a.Image) || !dependencyID.MatchString(a.BaseImage) || a.Base != q.Image || a.Platform != q.Platform || a.Key != q.Key || a.Inputs == nil || !maps.Equal(a.Inputs, q.Inputs) {
 		return DependencyArtifact{}, errors.New("incomplete or mismatched dependency artifact")
 	}
 	inspected, err := runner.Inspect(ctx, a.Image, q.Platform)
