@@ -52,6 +52,12 @@ func annotationSource(src []byte) ([]byte, []int, []sourceRefusal) {
 		}
 	}
 	lines[len(src)] = line
+	return rewriteSource(src, lines)
+}
+
+// rewriteSource carries a location for every byte, plus EOF, through the
+// pinned rewrites. Assumptions use physical lines; equivalence uses offsets.
+func rewriteSource(src []byte, lines []int) ([]byte, []int, []sourceRefusal) {
 	var refused []sourceRefusal
 	for i, b := range src {
 		if b == '\r' && (i+1 == len(src) || src[i+1] != '\n') {

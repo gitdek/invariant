@@ -171,6 +171,20 @@ The integration regressions plant every refused kind in copies of the otherwise 
 go test -tags integration ./internal/verify -run '^Test974' -count=1 -timeout 20m
 ```
 
+### The Go source under proof
+
+Under [#991's ratified plan](../.invariant/plans/issue-991.json), reproducing Gobra's rewrite is only the first check. Before Docker starts, the gate compares each selected file's original executable Go tokens with that rewrite, retaining each byte's original position. It refuses dropped, added, joined or changed executable tokens and changed literal contents. It also compares statement endings: deleting the newline after a switch initializer can change the switch even when every other token stays the same. A comment that Gobra reinterprets to hide a function or assignment, or to append `+ 1` to a real expression, therefore fails Code.
+
+Genuine line and block proof annotations and ghost additions remain valid, including inline ghost parameters, results, arguments and declarations, and assignments to variables declared only as ghost. Those assignments must stay within the declaration's scope and cannot target executable variables. They must leave executable Go intact. Proof clauses must end before executable tokens resume: `/*@ assert true || 0 == @*/ div(0)` is refused because it moves the executable call into a short-circuited assertion. An empty `decreases` also needs a clause boundary: `/*@ decreases @*/ div(0)` before a loop is refused because Gobra reads the executable call as the termination measure. Added arguments must occupy declared ghost parameter positions. A function introduced only in a comment must be ghost; `pure` alone does not make it ghost and could otherwise replace an unmarked implementation during proof. The comparison reads the rewritten tokens before setting aside proof syntax, so an annotation cannot join an identifier or operator, close a real expression, or turn executable code into ghost code. It never rewrites the input files or invokes `--eraseGhost`. The existing assumption and lone-carriage-return refusals still apply.
+
+The selected proof files must also be files the sandbox builds. The gate uses the same `go/build` matching as its Go explorer: Linux on the gate machine's architecture, cgo disabled, and no custom build tags. Filename constraints, `//go:build` and legacy `// +build` constraints all count. A marked core excluded by those rules fails Code even when an unmarked file supplies a buildable replacement. It is never silently removed from the proof selection or counted as proved.
+
+Refusals name physical lines in the original file, including with CRLF and `//line` directives, as `core.go:12: refused before Gobra runs: Gobra's rewrite changes executable Go tokens or statement endings`. The whole package stays out of Docker; all its functions are unverified, with no functions, contracts, overflow or progress evidence from a proof. Receipts and feedback retain the refusal. Clean results, prover arguments, progress and receipt formats are unchanged. Offline tests cover every repository and example Go core. The pinned-Gobra integration tests compare rewrite bytes separately from source equivalence, and real gate regressions cover the comment exploits, statement endings and an excluded core with an unmarked replacement:
+
+```sh
+go test -tags integration ./internal/verify -run '^Test(974|991)' -count=1 -timeout 20m
+```
+
 ### Gobra proof progress
 
 Gobra has two limits under [#946's ratified plan](../.invariant/plans/issue-946.json). The container retains D-0144's **20-minute backstop**. Inside it, `--packageTimeout 1170s` gives Gobra **19 minutes 30 seconds** to finish the package and report. This deliberately loses thirty seconds of possible proof time without increasing the maximum wait. Startup and report writing also consume the outer budget; a report is not guaranteed. A member timeout at exit 1 and a package timeout at exit 0 are both gate errors, as is the container backstop. They produce no failed-Code receipt.
