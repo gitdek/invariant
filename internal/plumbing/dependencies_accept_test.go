@@ -66,7 +66,8 @@ package plumbing
 // Identical dependencies in another commit/checkout may reuse it. Completion
 // is published atomically only after successful install and independent image
 // inspection. Each reuse revalidates immutable identity and all evidence;
-// missing/corrupt/stale evidence is never a hit. Concurrent private installs
+// confirmed image absence rebuilds under #1012; other missing, corrupt or stale
+// evidence is refused. Concurrent private installs
 // may duplicate work but cannot consume one another's unfinished artifacts.
 //
 // Prepare resolves names/bytes through the captured snapshot, not mutable
@@ -318,7 +319,7 @@ func (r *runner468) Inspect(ctx context.Context, image, platform string) (Depend
 	hook := r.inspectHook
 	r.mu.Unlock()
 	if !ok {
-		return DependencyArtifact{}, fmt.Errorf("image absent: %s", image)
+		return DependencyArtifact{}, fmt.Errorf("%w: %s", ErrDependencyImageNotFound, image)
 	}
 	a = cloneArtifact468(a)
 	if hook != nil {

@@ -73,6 +73,13 @@ func dependencyDockerInput(ctx context.Context, input io.Reader, args ...string)
 	return out, nil
 }
 
+// Only Inspect translates this into ErrDependencyImageNotFound, and only
+// when the requested environment is missing, never its base evidence.
+type dependencyImageMissingError struct{ err error }
+
+func (e *dependencyImageMissingError) Error() string { return e.err.Error() }
+func (e *dependencyImageMissingError) Unwrap() error { return e.err }
+
 func inspectDependencyImage(ctx context.Context, image, platform string) (dependencyImage, error) {
 	var info dependencyImage
 	if !dependencyID.MatchString(image) && !dependencyBase.MatchString(image) {
@@ -80,6 +87,10 @@ func inspectDependencyImage(ctx context.Context, image, platform string) (depend
 	}
 	out, err := dependencyDocker(ctx, "image", "inspect", image)
 	if err != nil {
+		var exit *exec.ExitError
+		if ctx.Err() == nil && errors.As(err, &exit) && exit.ExitCode() > 0 && dependencyImageAbsent(out, image) {
+			return info, &dependencyImageMissingError{err: err}
+		}
 		return info, err
 	}
 	var images []dependencyImage
@@ -106,6 +117,29 @@ func inspectDependencyImage(ctx context.Context, image, platform string) (depend
 		}
 	}
 	return info, nil
+}
+
+func dependencyImageAbsent(out []byte, image string) bool {
+	// Docker may print an empty result array before or after its diagnostic.
+	// Require the entire diagnostic and exact identity, with no other output.
+	missing, empty := false, false
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		switch strings.TrimSpace(line) {
+		case "Error response from daemon: No such image: " + image, "Error: No such image: " + image:
+			if missing {
+				return false
+			}
+			missing = true
+		case "[]":
+			if empty {
+				return false
+			}
+			empty = true
+		default:
+			return false
+		}
+	}
+	return missing
 }
 
 func (r *DockerDependencyRunner) Install(ctx context.Context, q DependencyRequest) (DependencyArtifact, error) {
@@ -199,6 +233,13 @@ func (r *DockerDependencyRunner) Inspect(ctx context.Context, image, platform st
 	}
 	info, err := inspectDependencyImage(ctx, image, platform)
 	if err != nil {
+		if ctx.Err() != nil {
+			return a, ctx.Err()
+		}
+		var missing *dependencyImageMissingError
+		if errors.As(err, &missing) {
+			return a, fmt.Errorf("%w: %w", ErrDependencyImageNotFound, err)
+		}
 		return a, err
 	}
 	evidence, err := base64.StdEncoding.DecodeString(info.Config.Labels[dependencyLabel])

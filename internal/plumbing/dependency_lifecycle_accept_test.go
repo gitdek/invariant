@@ -136,14 +136,23 @@ func TestRepositoryDependencyInspectionRejectsIncompleteAndMismatchedArtifacts(t
 			before := len(r.installs)
 			r.mu.Unlock()
 			x, err := p.Prepare(context.Background(), snapshot, []string{part.Name})
-			if err != nil {
-				return // Refusal and a fully verified rebuild are both permitted.
-			}
 			r.mu.Lock()
 			installed := len(r.installs)
 			r.mu.Unlock()
-			if mode == "inspection failure" || installed <= before || x == nil || !x.Artifacts()[part.Name].Complete {
-				t.Fatal("unverifiable cached artifact was reused without a successful fresh preparation")
+			if mode == "inspection failure" {
+				if err == nil || x != nil || installed != before {
+					t.Fatal("inspection failure must refuse reuse without installing")
+				}
+				return
+			}
+			if err != nil || installed != before+1 || x == nil || !x.Artifacts()[part.Name].Complete {
+				t.Fatalf("confirmed missing image must receive one verified rebuild: %v", err)
+			}
+			prepare468(t, p, snapshot, part.Name)
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			if len(r.installs) != installed {
+				t.Fatal("rebuilt dependency image was not reused")
 			}
 		})
 	}
