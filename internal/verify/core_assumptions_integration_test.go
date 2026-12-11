@@ -132,7 +132,18 @@ func Test974CoreAssumptionsFailTheRealGate(t *testing.T) {
 				t.Fatalf("refused core claims %q, want %q: %+v", r.CodeAssurance(), assurance, r.Code)
 			}
 			where := fmt.Sprintf("%s:%d:", file, line+tc.offset)
-			if len(r.Code.Errors) != 1 || !strings.Contains(r.Code.Errors[0], where) || !strings.Contains(r.Code.Errors[0], tc.form) || !strings.Contains(r.Code.Errors[0], "before "+r.Code.Verifier+" runs") {
+			diagnostics := r.Code.Errors
+			if tc.name == "class alias" || tc.name == "class decorator alias" {
+				importWhere := fmt.Sprintf("%s:%d:", file, line+1)
+				if len(diagnostics) != 2 || !strings.HasPrefix(diagnostics[0], importWhere+" refused before Nagini runs:") || !strings.Contains(diagnostics[0], "contracts must be imported at module level") {
+					t.Fatalf("want import refusal at %s and %s at %s, got %q", importWhere, tc.form, where, diagnostics)
+				}
+				if !strings.Contains(receipt.Markdown(r), importWhere) || !strings.Contains(verify.Feedback(r), importWhere) {
+					t.Fatal("receipt or feedback lost the import refusal")
+				}
+				diagnostics = diagnostics[1:]
+			}
+			if len(diagnostics) != 1 || !strings.Contains(diagnostics[0], where) || !strings.Contains(diagnostics[0], tc.form) || !strings.Contains(diagnostics[0], "before "+r.Code.Verifier+" runs") {
 				t.Fatalf("want %s %s, got %q", where, tc.form, r.Code.Errors)
 			}
 			if len(r.Code.Functions) != 0 || len(r.Code.Contracts) != 0 || r.Code.Overflow || len(r.Code.Members) != 0 || len(r.Code.Unverified) == 0 {

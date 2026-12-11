@@ -16,7 +16,8 @@ names a file marked # +nagini, which Nagini proves whole as a core: the
 reply gives every place the file holds arithmetic the pinned Nagini models
 apart from Python, by the rule an in-place proof applies (#380), and every
 import the file holds, which the gate checks against its package (#383),
-and every assumption that cannot support a core's proof (#974).
+and every assumption that cannot support a core's proof (#974), including
+contracts imports outside the module body (#1009).
 """
 
 import ast
@@ -1386,7 +1387,8 @@ def marked_imports(tree):
 
 
 def marked_assumptions(tree):
-    """Refused calls and decorators throughout a core, without executing it.
+    """Refused imports, calls and decorators in a core, without executing it.
+    Contracts imports must be direct statements of the module body (#1009).
     Imports give names in their own scope, including imports in branches.
     Keep every possible imported binding: rebinding an alias must not hide
     an assumption. Findings retain occurrences, not just distinct lines."""
@@ -1396,6 +1398,7 @@ def marked_assumptions(tree):
     names["abstractmethod"] = {"abc.abstractmethod"}
     classes = {}
     out = []
+    module_body = set(tree.body)
 
     def aliases(scope, outer):
         own = {}
@@ -1490,6 +1493,10 @@ def marked_assumptions(tree):
         out.append({"line": node.lineno, "column": node.col_offset, "what": what})
 
     def visit(node, bound):
+        if isinstance(node, (ast.Import, ast.ImportFrom)) and node not in module_body:
+            modules = [alias.name for alias in node.names] if isinstance(node, ast.Import) else [node.module or ""]
+            if any(name == "nagini_contracts" or name.startswith("nagini_contracts.") for name in modules):
+                refuse(node, "imports nagini_contracts outside the module body; contracts must be imported at module level")
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             inner = aliases(node, bound)
             for decorator in node.decorator_list:
@@ -1525,7 +1532,7 @@ def marked_assumptions(tree):
 def marked(request):
     """Each place a file marked # +nagini holds arithmetic the pinned Nagini
     models apart from Python (#380), every import it holds (#383), and
-    every refused assumption (#974).
+    every refused assumption (#974), including nested contracts imports (#1009).
     Nagini proves the file whole, and reads its module's and classes' own
     statements, constants among them, with its own arithmetic, so the rule
     an in-place proof applies to its function applies here to every
