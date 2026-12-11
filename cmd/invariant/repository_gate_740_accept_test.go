@@ -201,7 +201,7 @@ func TestRepositoryGate740CandidateDependencies(t *testing.T) {
 			r.want = gateInputHashes740(t, f)
 			// A committed contract edit must not change commands, toolchain,
 			// input declarations or ownership used by this CI invocation.
-			gateWrite736(t, f.root, repository.Path, `{"version":999,"parts":[]}`)
+			gateWrite736(t, f.root, repository.Path, gateWeakenedConfig1011(t, f.config))
 			head := gateCommit736(t, f.root)
 			for file := range r.want {
 				gateWrite736(t, f.root, file, "dirty input is not the candidate commit\n")
@@ -268,7 +268,7 @@ func TestRepositoryGate740DependencyAdmission(t *testing.T) {
 			} else {
 				gateWrite736(t, f.root, tc.file, tc.body)
 			}
-			gateWrite736(t, f.root, repository.Path, `{"version":1,"parts":[]}`)
+			gateWrite736(t, f.root, "README.md", "Every part's dependencies must be admitted before installation.\n")
 			gateCommit736(t, f.root)
 			r := f.runner()
 			code, out := f.run(t.Context(), r, "-base", f.base)
